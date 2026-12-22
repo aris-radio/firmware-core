@@ -1,0 +1,23 @@
+using "platforms/cpus/stm32f103.repl"
+
+spi1: SPI.STM32SPI @ sysbus 0x40013000
+
+spi2: SPI.STM32SPI @ sysbus 0x40003800
+    IRQ -> nvic@36
+
+rcc: Python.PythonPeripheral @ sysbus 0x40021000
+    size: 0x400
+    initable: true
+    filename: "f103_rcc.py"
+
+flash_controller: Python.PythonPeripheral @ sysbus 0x40022000
+    size: 0x400
+    initable: true
+    filename: "f103_flash.py"
+
+radio: SPI.SX1276 @ spi1
+    DIO0 -> gpioPortB@0
+
+gpioPortA:
+    4 -> radio@0
+    3 -> radio@1

@@ -1,0 +1,11 @@
+name: CI
+on: [push, pull_request]
+jobs:
+  host:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: { path: firmware-core }
+      - uses: actions/checkout@v4
+        with: { repository: aris-radio/lib-protoarisr-c, path: lib-protoarisr-c }
+      - run: make -C firmware-core test

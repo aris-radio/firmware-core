@@ -1,0 +1,8 @@
+using "platforms/cpus/stm32f4.repl"
+
+radio: SPI.SX1276 @ spi1
+    DIO0 -> gpioPortB@0
+
+gpioPortA:
+    4 -> radio@0
+    3 -> radio@1

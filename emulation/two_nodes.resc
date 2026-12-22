@@ -1,0 +1,35 @@
+# Two boards running the real firmware image, joined by a radio channel. See run.sh
+include $ORIGIN/SX1276.cs
+emulation CreateIEEE802_15_4Medium "air"
+
+$elf?=@firmware.elf
+$board_file?=$ORIGIN/board_f411.repl
+$uid?=0x1FFF7A10
+$port_a?=3401
+$port_b?=3402
+$clock?=96000000
+
+# On the chip address 0 is an alias of the flash after a reset; here the vector table is given.
+macro board
+"""
+    machine LoadPlatformDescription $board_file
+    sysbus.nvic Frequency $clock
+    sysbus LoadELF $elf
+    connector Connect sysbus.spi1.radio air
+"""
+
+mach create "a"
+macro reset "sysbus.cpu VectorTableOffset 0x08000000"
+runMacro $board
+sysbus WriteDoubleWord $uid 0x11111111
+emulation CreateServerSocketTerminal $port_a "ta" false
+connector Connect sysbus.usart1 ta
+
+mach create "b"
+macro reset "sysbus.cpu VectorTableOffset 0x08000000"
+runMacro $board
+sysbus WriteDoubleWord $uid 0x22222222
+emulation CreateServerSocketTerminal $port_b "tb" false
+connector Connect sysbus.usart1 tb
+
+start

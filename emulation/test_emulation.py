@@ -1,0 +1,75 @@
+#!/usr/bin/env python3
+# Copyright (C) 2025-2026 - ARIS Alliance
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""End to end: this script -> arisr (Python driver) -> UART -> real STM32F411 image -> SX1276 model -> air -> the other board."""
+import os
+import sys
+import time
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "../../lib-arisr-c/python"))
+from arisr import ArisrError, Module, frame  # noqa: E402
+
+KEY = bytes(range(16))
+
+
+def connect(port):
+    for _ in range(40):
+        try:
+            return Module("socket://127.0.0.1:%d" % port, timeout=4)
+        except Exception:
+            time.sleep(0.5)
+    sys.exit("the emulation is not listening on %d" % port)
+
+
+def until(what, check, seconds=60):
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        try:
+            r = check()
+            if r:
+                print("ok  ", what, flush=True)
+                return r
+        except ArisrError:
+            pass
+        time.sleep(0.3)
+    sys.exit("FAIL " + what)
+
+
+PORT = int(sys.argv[1]) if len(sys.argv) > 1 else 3401
+a, b = connect(PORT), connect(PORT + 1)
+until("both boards answer", lambda: a.info() and b.info())
+if a.info().state != "running":
+    assert a.info().state == "unprovisioned"
+    try:
+        a.send("x")
+        sys.exit("FAIL sending without a network was accepted")
+    except ArisrError:
+        print("ok   refuses to transmit before being provisioned")
+for m in (a, b):
+    m.configure(net_a=("ARIS", KEY), sf=7, region="KR920", hello_s=10)   # no duty cycle: the test does not have to wait
+    until("configuration survives the restart", lambda: m.info().state == "running")
+ia, ib = a.info(), b.info()
+print("    ", ia)
+assert ia.mac != ib.mac and ia.radios == 1 and ia.version == "2.0.0"
+until("the boards discover each other", lambda: any(p.mac == ib.mac and p.reachable for p in a.peers()) and any(p.mac == ia.mac and p.reachable for p in b.peers()))
+
+t = time.monotonic()
+h = a.send("hello from A", to=ib.mac, reliable=True)
+assert a.wait(h), "not delivered"
+m = next(b.messages(10))
+assert m.data == b"hello from A" and m.authenticated and m.origin == ia.mac
+print("ok   reliable message, acknowledged")
+size = ia.max_msg * 3 // 4
+big = bytes(i * 7 & 255 for i in range(size))
+assert b.wait(b.send(big, to=ia.mac, reliable=True), 60)
+assert next(a.messages(10)).data == big
+print("ok  ", size, "bytes, fragmented and reassembled")
+try:
+    a.send(bytes(ia.max_msg + 100))
+    sys.exit("FAIL a message that does not fit was accepted")
+except ArisrError as e:
+    print("ok   refuses what does not fit:", e)
+a.io.write(b"\xa5\x00\x09garbage" + frame(1)[:-1] + b"\x00")
+until("resynchronises after garbage", lambda: a.info().mac == ia.mac)      # the emulated UART has no baud rate: bytes may be lost
+print("    ", a.stats())
+print("emulation test passed")
