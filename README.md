@@ -70,6 +70,6 @@ With `CFG_RADIO` = 1 the module leaves LoRa and uses FSK; `AHI_INFO` then says s
 ask for 500 kHz or frequency hopping.
 
 With `CFG_ADMIN` a module obeys orders by radio: `AHI_SET_KEY` gives it the next key of the network and `AHI_USE_KEY` starts
-the change ([protocol, 4.2](https://github.com/aris-radio/documentation/blob/main/PROTOCOL.md#42-change-of-key)).
+the change ([protocol, 4.2](https://aris-radio.github.io/documentation/inside/protocol.html#42-change-of-key)).
 
 GPL-2.0-or-later.

@@ -219,7 +219,7 @@ static bool clocks(bool crystal)
     __HAL_RCC_PWR_CLK_ENABLE();
     PWR->CR |= PWR_CR_VOS;                                     /* scale 1 */
     o.PLL.PLLSource = crystal ? RCC_PLLSOURCE_HSE : RCC_PLLSOURCE_HSI;
-    o.PLL.PLLM = crystal ? 8 : 16;
+    o.PLL.PLLM = crystal ? HSE_VALUE / 1000000 : 16;
     o.PLL.PLLN = 384; o.PLL.PLLP = RCC_PLLP_DIV4; o.PLL.PLLQ = 8;   /* 96 MHz */
     return HAL_RCC_OscConfig(&o) == HAL_OK && HAL_RCC_ClockConfig(&k, FLASH_LATENCY_3) == HAL_OK;
 #endif

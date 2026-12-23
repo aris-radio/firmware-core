@@ -409,6 +409,8 @@ static void command(app_t *a)
     case AHI_SAVE:
         if (a->edit.role == ARISR_ROLE_COURIER && a->edit.n_nets < 2) { error(a, cmd, kARISR_ERR_ROLE); return; }
         if (a->edit.radio && arisr_region(a->edit.region)->bw_hz > 250000) { error(a, cmd, kARISR_ERR_INVALID_ARGUMENT); return; }   /* FCC: 500 kHz or hopping */
+        const arisr_region_t *g = arisr_region(a->edit.region);
+        if (!a->edit.radio && g->dwell_ms && arisr_airtime_us(a->edit.sf, g->bw_hz, g->cr, 255) > g->dwell_ms * 1000u) { error(a, cmd, kARISR_ERR_INVALID_ARGUMENT); return; }
         h = store_get(&a->store, TAG_COUNTER, &now_counter, sizeof now_counter);
         if ((h < 0 || now_counter < a->counter_floor) && !store_put(&a->store, TAG_COUNTER, &a->counter_floor, 4)) { error(a, cmd, kARISR_ERR_NO_RESOURCES); return; }
         if (!store_put(&a->store, TAG_CONFIG, &a->edit, sizeof a->edit)) { error(a, cmd, kARISR_ERR_NO_RESOURCES); return; }
