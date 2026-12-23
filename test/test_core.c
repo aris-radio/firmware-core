@@ -2,7 +2,7 @@
  * Copyright (C) 2025-2026 - ARIS Alliance
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
-/* The real application against a register-level model of the SX1276, a flash that can lose
+/* The real application against models of the SX1276 and the SX1262, a flash that can lose
  * power in the middle of a write, and a host that speaks the serial protocol. */
 #include <stdio.h>
 #include <stdlib.h>
@@ -15,7 +15,8 @@ enum { NODES = 3, PAGE = 1024, RING = 6000 };
 
 /* ---- SX1276 ---- */
 typedef struct { uint8_t reg[128], fifo[256]; int addr; bool write, sel, stuck, absent; uint32_t tx_end, cad_end; int resets;
-                 uint8_t f[128], q[64], air[300]; int nq, sent, got, bits; bool sync; } chip_t;      /* FSK: its registers and its FIFO */
+                 uint8_t f[128], q[64], air[300]; int nq, sent, got, bits; bool sync;       /* FSK: its registers and its FIFO */
+                 struct { bool on, tcxo, tcxo_on, no_busy; int n, mode; uint8_t op, c[300], reg[0x900], mod[8], pkt[9], rx_len; uint16_t irq, mask, err; uint32_t freq, busy_until; } v2; } chip_t;
 typedef struct {
     chip_t chip[2];
     uint8_t flash[2][PAGE];
@@ -31,9 +32,12 @@ static uint32_t now;
 static bool link_up[NODES][NODES];
 static bool corrupt_next;
 
-static uint32_t freq_of(chip_t *c) { return (uint32_t)c->reg[6] << 16 | c->reg[7] << 8 | c->reg[8]; }
+/* What the air needs to know of a chip, whichever it is. The SX1262 is v2. */
+static uint32_t freq_of(chip_t *c) { if (c->v2.on) return c->v2.freq >> 6; return (uint32_t)c->reg[6] << 16 | c->reg[7] << 8 | c->reg[8]; }
 
-static void chip_reset(chip_t *c) { memset(c->reg, 0, 128); c->reg[1] = 0x09; c->reg[0x42] = 0x12; c->reg[0x39] = 0x12; c->tx_end = c->cad_end = 0; c->resets++; }
+static void chip_reset(chip_t *c) { memset(c->reg, 0, 128); c->reg[1] = 0x09; c->reg[0x42] = 0x12; c->reg[0x39] = 0x12; c->tx_end = c->cad_end = 0; c->resets++;
+    memset(c->v2.reg, 0, sizeof c->v2.reg); c->v2.reg[0x740] = 0x14; c->v2.reg[0x741] = 0x24; c->v2.reg[0x736] = 0x0D; c->v2.reg[0x6B8] = 0xA6; c->v2.reg[0x8D8] = 0xC8;
+    c->v2.mode = 2; c->v2.irq = c->v2.mask = c->v2.err = 0; c->v2.tcxo_on = false; c->v2.freq = 0; c->v2.busy_until = now + 4; memset(c->v2.pkt, 0, 9); memset(c->v2.mod, 0, 8); c->sync = false; c->v2.rx_len = 0; }
 
 static bool on_air(int node, int r)         /* does another node transmit on my channel? */
 {
@@ -43,7 +47,12 @@ static bool on_air(int node, int r)         /* does another node transmit on my 
 }
 
 /* FSK: a byte every 160 us, a FIFO of 64 that runs empty or over if nobody attends to it */
-static bool is_fsk(const chip_t *c) { return !(c->reg[1] & 0x80); }
+static int  sf_of(const chip_t *c)   { return c->v2.on ? c->v2.mod[0] : c->reg[0x1E] >> 4; }
+static int  sync_of(const chip_t *c) { return c->v2.on ? (c->v2.reg[0x740] & 0xF0) | c->v2.reg[0x741] >> 4 : c->reg[0x39]; }
+static int  len_of(const chip_t *c)  { return c->v2.on ? c->v2.pkt[3] : c->reg[0x22]; }
+static int  fsk_len(const chip_t *c) { return c->v2.pkt[6]; }
+static const uint8_t *fsk_sync(const chip_t *c) { return c->v2.on ? c->v2.reg + 0x6C0 : c->f + 0x28; }
+static bool is_fsk(const chip_t *c) { if (c->v2.on) return !c->v2.reg[0x8FF]; return !(c->reg[1] & 0x80); }
 static uint8_t f_flags(const chip_t *c)
 {
     return (uint8_t)((c->nq == 0 ? 0x40 : 0) | (c->nq > (c->f[0x35] & 63) ? 0x20 : 0) | (c->f[0x3F] & 0x1E));
@@ -84,9 +93,70 @@ static void chip_write(mcu_t *u, int r, uint8_t a, uint8_t v)
     c->reg[a] = v;
 }
 
+/* SX1262: commands. A command while BUSY is high, or the wrong one for the mode, fails the test. */
+enum { V2_RC = 2, V2_XOSC = 3, V2_RX = 5, V2_TX = 6, V2_CAD = 7 };
+static uint8_t v2_answer(chip_t *c, int i)                                      /* byte i after the opcode */
+{
+    int rssi = c->sync ? 160 : 240;
+    const uint8_t irq[] = { 0, (uint8_t)(c->v2.irq >> 8), (uint8_t)c->v2.irq }, err[] = { 0, 0, (uint8_t)c->v2.err }, rx[] = { 0, c->v2.rx_len, 0 },
+                  lora[] = { 0, 194, (uint8_t)(-3 * 4), 200 }, fsk[] = { 0, 0, 160, 160 };
+    switch (c->v2.op) {
+    case 0x12: return i < 3 ? irq[i] : 0;
+    case 0x13: return i < 3 ? rx[i] : 0;
+    case 0x14: return i < 4 ? (is_fsk(c) ? fsk : lora)[i] : 0;
+    case 0x15: return i == 1 ? (uint8_t)rssi : 0;
+    case 0x17: return i < 3 ? err[i] : 0;
+    case 0x1D: return i >= 3 ? c->v2.reg[((c->v2.c[0] << 8 | c->v2.c[1]) + i - 3) % 0x900] : 0;
+    case 0x1E: return i >= 2 ? c->fifo[(uint8_t)(c->v2.c[0] + i - 2)] : 0;
+    default: return 0x22;
+    }
+}
+static void v2_run(chip_t *c)
+{
+    const uint8_t *d = c->v2.c; int n = c->v2.n - 1; bool standby = c->v2.mode == V2_RC || c->v2.mode == V2_XOSC;
+    switch (c->v2.op) {
+    case 0x80: CHECK(n == 1); c->v2.mode = d[0] ? V2_XOSC : V2_RC; if (d[0] && c->v2.tcxo != c->v2.tcxo_on) { c->v2.err |= 0x20; c->v2.mode = V2_RC; } break;
+    case 0x02: CHECK(n == 2); c->v2.irq &= (uint16_t)~(d[0] << 8 | d[1]); break;
+    case 0x07: c->v2.err = 0; break;
+    case 0x08: CHECK(n == 8); c->v2.irq = 0; c->v2.mask = (uint16_t)(d[2] << 8 | d[3]); break;
+    case 0x0D: CHECK(n >= 3); for (int i = 2; i < n; i++) c->v2.reg[((d[0] << 8 | d[1]) + i - 2) % 0x900] = d[i]; break;
+    case 0x0E: CHECK(standby); for (int i = 1; i < n; i++) c->fifo[(uint8_t)(d[0] + i - 1)] = d[i]; break;
+    case 0x86: CHECK(n == 4 && standby); c->v2.freq = (uint32_t)d[0] << 24 | (uint32_t)d[1] << 16 | (uint32_t)d[2] << 8 | d[3]; break;
+    case 0x89: CHECK(n == 1 && c->v2.mode == V2_RC); c->v2.busy_until = now + 4; break;
+    case 0x8A: CHECK(n == 1 && standby); c->v2.reg[0x8FF] = d[0]; break;
+    case 0x8B: CHECK(standby && n == (is_fsk(c) ? 8 : 4)); memcpy(c->v2.mod, d, (size_t)n); break;
+    case 0x8C: CHECK(standby && n == (is_fsk(c) ? 9 : 6)); memcpy(c->v2.pkt, d, (size_t)n); break;
+    case 0x8E: CHECK(n == 2 && (int8_t)d[0] <= 22); break;
+    case 0x95: CHECK(n == 4 && d[0] == 4 && d[1] == 7 && d[2] == 0 && d[3] == 1); break;
+    case 0x97: CHECK(n == 4); c->v2.tcxo_on = true; break;
+    case 0x82: CHECK(n == 3 && c->v2.freq && !c->v2.err && c->v2.mod[0] + c->v2.mod[1]); c->v2.mode = V2_RX; c->sync = false; c->got = 0; break;
+    case 0x83: CHECK(n == 3 && standby && c->v2.freq && !c->v2.err && !c->v2.irq);
+        c->v2.mode = V2_TX; c->sent = 0; c->bits = -9 * 160;
+        if (is_fsk(c)) CHECK((c->v2.reg[0x6B8] == 0xA7 && c->v2.reg[0x6B9] == 0xFF && c->v2.pkt[7] == 6 && c->v2.pkt[8] == 1));
+        else { CHECK((c->v2.reg[0x736] & 4) && (c->v2.reg[0x889] & 4) && c->v2.pkt[4] == 1 && !c->v2.pkt[5]);
+               c->tx_end = c->stuck ? 0 : now + 1 + arisr_airtime_us((uint8_t)sf_of(c), 125000, 5, (size_t)len_of(c)) / 1000; }
+        break;
+    case 0xC5: CHECK(standby && !is_fsk(c)); c->v2.mode = V2_CAD; c->cad_end = now + 5; break;
+    case 0x88: CHECK(n == 7); break;
+    case 0x8F: CHECK(n == 2 && !d[0] && !d[1]); break;
+    case 0x93: CHECK(n == 1 && d[0] == 0x30); break;
+    case 0x98: CHECK(n == 2 && d[0] == 0xD7 && d[1] == 0xDB); break;
+    case 0x9D: CHECK(n == 1 && d[0] == 1); break;
+    case 0x12: case 0x13: case 0x14: case 0x15: case 0x17: case 0x1D: case 0x1E: break;
+    case 0x42: break;                                                          /* the question to an SX127x: no such command here */
+    default: printf("  unknown command %02x\n", c->v2.op); CHECK(false);
+    }
+}
+static bool s_busy(void *x, int r) { chip_t *c = &((mcu_t *)x)->chip[r]; return !c->v2.on || c->v2.no_busy || c->absent || (int32_t)(now - c->v2.busy_until) < 0; }
+
 static void s_select(void *x, int r, bool on)
 {
     mcu_t *u = x;
+    chip_t *v = &u->chip[r];
+    if (v->v2.on && !v->absent) {
+        if (on) { CHECK(!s_busy(x, r) || v->v2.no_busy); v->v2.n = 0; }
+        else if (v->sel && v->v2.n) v2_run(v);
+    }
     if (on) CHECK(!u->chip[0].sel && !u->chip[1].sel);                         /* never two chips on the bus */
     u->chip[r].sel = on; u->chip[r].addr = -1;
 }
@@ -97,6 +167,12 @@ static uint8_t s_xfer(void *x, uint8_t v)
     chip_t *c = &u->chip[r];
     CHECK(c->sel);
     if (c->absent) return 0xFF;
+    if (c->v2.on) {
+        int i = c->v2.n++;
+        if (!i) { c->v2.op = v; return 0x22; }
+        CHECK(i <= 300); c->v2.c[i - 1] = v;
+        return v2_answer(c, i - 1);
+    }
     if (c->addr < 0) { c->addr = v & 0x7F; c->write = v & 0x80; return 0; }
     uint8_t a = (uint8_t)c->addr, o = 0;
     if (c->write) chip_write(u, r, a, v);
@@ -107,25 +183,43 @@ static uint8_t s_xfer(void *x, uint8_t v)
 }
 static void s_reset(void *x, int r, bool on) { mcu_t *u = x; if (on) chip_reset(&u->chip[r]); }
 
+/* FSK in the air: whichever the chip, first the length and then the data */
+static bool fsk_sending(const chip_t *c)   { return is_fsk(c) && !c->stuck && (c->v2.on ? c->v2.mode == V2_TX : (c->reg[1] & 7) == 3 && !(c->f[0x3F] & 8)); }
+static bool fsk_listening(const chip_t *c) { return is_fsk(c) && !c->absent && (c->v2.on ? c->v2.mode == V2_RX && !(c->v2.irq & 2) : (c->reg[1] & 7) == 5 && !(c->f[0x3F] & 4)); }
+static int  fsk_next(chip_t *c)             /* -1 = no more */
+{
+    if (c->v2.on) return c->sent > fsk_len(c) ? -1 : c->sent++ ? c->fifo[(uint8_t)(c->sent - 2)] : fsk_len(c);
+    if (!c->nq) return -1;
+    uint8_t v = c->q[0];
+    memmove(c->q, c->q + 1, 63); c->nq--; c->sent++;
+    return v;
+}
 static void fsk_step(int i, int k)              /* 1 ms of a transmitter and of everybody who hears it */
 {
     chip_t *c = &m[i].chip[k];
-    if (!is_fsk(c) || (c->reg[1] & 7) != 3 || (c->f[0x3F] & 8) || c->stuck) return;
+    if (!fsk_sending(c)) return;
     bool hear[NODES][2];
     for (int j = 0; j < NODES; j++) for (int q = 0; q < 2; q++) {
         chip_t *d = &m[j].chip[q];
-        hear[j][q] = j != i && link_up[i][j] && !d->absent && is_fsk(d) && (d->reg[1] & 7) == 5 && freq_of(d) == freq_of(c) && !memcmp(d->f + 0x28, c->f + 0x28, 4);
-        if (hear[j][q] && c->sent == 0 && !d->sync) { d->sync = true; d->got = 0; d->bits = c->nq ? c->q[0] + 1 : 0; }
-        hear[j][q] = hear[j][q] && d->sync && !(d->f[0x3F] & 4);
+        hear[j][q] = j != i && link_up[i][j] && fsk_listening(d) && freq_of(d) == freq_of(c) && !memcmp(fsk_sync(d), fsk_sync(c), 4);
+        if (hear[j][q] && c->sent == 0 && !d->sync) { d->sync = true; d->got = 0; d->bits = c->v2.on ? fsk_len(c) + 1 : c->nq ? c->q[0] + 1 : 0; if (d->v2.on) d->v2.irq |= 0x0C; }
+        hear[j][q] = hear[j][q] && d->sync;
     }
     for (c->bits += 1000; c->bits >= 160; c->bits -= 160) {
-        if (!c->nq) { c->f[0x3F] |= 8; return; }                               /* sent, or cut because nobody fed it */
-        uint8_t v = c->q[0];
-        memmove(c->q, c->q + 1, 63); c->nq--; c->sent++;
+        int v = fsk_next(c);
+        if (v < 0) {                                                           /* sent, or cut because nobody fed it */
+            if (c->v2.on) { c->v2.irq |= 1; c->v2.mode = V2_XOSC; } else c->f[0x3F] |= 8;
+            return;
+        }
         for (int j = 0; j < NODES; j++) for (int q = 0; q < 2; q++) if (hear[j][q]) {
             chip_t *d = &m[j].chip[q];
-            if (d->nq < 64) d->q[d->nq++] = v; else d->f[0x3F] |= 0x10;
-            if (++d->got == d->bits) { d->f[0x3F] |= corrupt_next ? 4 : 6; corrupt_next = false; }
+            if (d->v2.on) { if (d->got) d->fifo[d->got - 1] = (uint8_t)v; else d->v2.rx_len = (uint8_t)v; }
+            else if (d->nq < 64) d->q[d->nq++] = (uint8_t)v;
+            else d->f[0x3F] |= 0x10;
+            if (++d->got == d->bits) {
+                if (d->v2.on) d->v2.irq |= corrupt_next ? 0x42 : 0x02; else d->f[0x3F] |= corrupt_next ? 4 : 6;
+                corrupt_next = false;
+            }
         }
     }
 }
@@ -137,26 +231,28 @@ static void chips_step(void)
         chip_t *c = &m[i].chip[k];
         if (c->tx_end && now >= c->tx_end) {
             c->tx_end = 0;
-            c->reg[0x12] |= 0x08; c->reg[1] = (uint8_t)((c->reg[1] & 0xF8) | 1);
+            if (c->v2.on) { c->v2.irq |= 1; c->v2.mode = V2_XOSC; } else { c->reg[0x12] |= 0x08; c->reg[1] = (uint8_t)((c->reg[1] & 0xF8) | 1); }
             for (int j = 0; j < NODES; j++) for (int q = 0; q < 2; q++) {
                 chip_t *d = &m[j].chip[q];
-                if (j == i || !link_up[i][j] || d->absent || (d->reg[1] & 0x87) != 0x85) continue;
-                if (freq_of(d) != freq_of(c) || d->reg[0x39] != c->reg[0x39] || (d->reg[0x1E] >> 4) != (c->reg[0x1E] >> 4)) continue;
+                if (j == i || !link_up[i][j] || d->absent || is_fsk(d) || (d->v2.on ? d->v2.mode != V2_RX : (d->reg[1] & 0x87) != 0x85)) continue;
+                if (freq_of(d) != freq_of(c) || sync_of(d) != sync_of(c) || sf_of(d) != sf_of(c)) continue;
                 memcpy(d->fifo, c->fifo, 256);
-                d->reg[0x10] = 0; d->reg[0x13] = c->reg[0x22];
+                if (d->v2.on) { d->v2.rx_len = (uint8_t)len_of(c); d->v2.irq |= 0x16 | (corrupt_next ? 0x40 : 0); if (corrupt_next) d->fifo[5] ^= 1; continue; }
+                d->reg[0x10] = 0; d->reg[0x13] = (uint8_t)len_of(c);
                 d->reg[0x19] = (uint8_t)(-3 * 4); d->reg[0x1A] = 60;
                 d->reg[0x12] |= 0x40 | (corrupt_next ? 0x20 : 0);
                 if (corrupt_next) d->fifo[5] ^= 1;
             }
             corrupt_next = false;
         }
-        if (c->cad_end && now >= c->cad_end) { c->cad_end = 0; c->reg[0x12] |= 0x04 | (on_air(i, k) ? 1 : 0); c->reg[1] = (uint8_t)((c->reg[1] & 0xF8) | 1); }
+        if (c->cad_end && now >= c->cad_end) { c->cad_end = 0; if (c->v2.on) { c->v2.irq |= on_air(i, k) ? 0x180 : 0x80; c->v2.mode = V2_XOSC; continue; } c->reg[0x12] |= 0x04 | (on_air(i, k) ? 1 : 0); c->reg[1] = (uint8_t)((c->reg[1] & 0xF8) | 1); }
     }
 }
 static void s_delay(void *x, uint32_t ms) { (void)x; while (ms--) { now++; chips_step(); } }
 static bool s_dio0(void *x, int r)
 {
     chip_t *c = &((mcu_t *)x)->chip[r];
+    if (c->v2.on) return (c->v2.irq & c->v2.mask) != 0;
     if (is_fsk(c)) return (c->f[0x3F] & ((c->reg[1] & 7) == 3 ? 8 : 4)) != 0;
     return c->reg[0x40] >> 6 ? (c->reg[0x12] & 0x08) != 0 : (c->reg[0x12] & 0x40) != 0;
 }
@@ -183,13 +279,16 @@ static void s_led(void *x, int l, bool on) { (void)x; (void)l; (void)on; }
 static void s_reboot(void *x) { ((mcu_t *)x)->rebooted = true; }
 static void s_uid(void *x, uint8_t u[12]) { memset(u, 0x30 + (int)((mcu_t *)x - m), 12); }
 
-static const board_t board = { { s_select, s_xfer, s_reset, s_delay }, { PAGE, f_read, f_erase, f_write }, 2, 1,
+static const board_t board = { { s_select, s_xfer, s_reset, s_delay, s_busy }, { PAGE, f_read, f_erase, f_write }, 2, 1,
                                s_millis, s_dio0, s_space, s_write, s_led, s_reboot, s_uid };
 
 static void power_on(int i) { m[i].n_out = 0; m[i].rebooted = false; m[i].room = RING; memset(&m[i].host, 0, sizeof m[i].host); app_init(&m[i].app, &board, &m[i]); }
+static int v2_nodes, v2_tcxo;                                                   /* which nodes have an SX1262, and which of those a TCXO */
 static void factory(int i, bool second_radio)
 {
     memset(&m[i], 0, sizeof m[i]);
+    m[i].chip[0].v2.on = v2_nodes & 1 << i;
+    m[i].chip[0].v2.tcxo = v2_tcxo & 1 << i;
     memset(m[i].flash, 0xFF, sizeof m[i].flash);
     m[i].flash_budget = -1;
     m[i].chip[1].absent = !second_radio;
@@ -253,7 +352,7 @@ static void test_provisioning(void)
     run(200);
     p = get(0, AHI_READY); CHECK(p && p->buf[0] == 0);
     p = ask(0, AHI_INFO, NULL, 0); CHECK(p && p->buf[0] == 1 && p->buf[1] == 0 && p->buf[2] == 3 && p->buf[20] == 1);
-    CHECK(m[0].chip[0].reg[0x39] == 0xA5);
+    CHECK(sync_of(&m[0].chip[0]) == 0xA5);
     CHECK(freq_of(&m[0].chip[0]) == (uint32_t)(((uint64_t)arisr_region(ARISR_EU868)->freq_hz << 19) / 32000000));
     CHECK((m[0].app.radio[0].cfg.power_dbm) <= 14);
     p = ask(0, AHI_GET_CONFIG, NULL, 0); CHECK(p);
@@ -325,7 +424,7 @@ static void test_stuck_radio(void)
     put(0, AHI_SEND, s, sizeof s); run(2000);
     m[0].chip[0].stuck = false;
     run(16000);
-    CHECK(m[0].chip[0].resets == before + 1);
+    CHECK(m[0].chip[0].resets == before + (m[0].chip[0].v2.on ? 2 : 1));     /* one for each driver that asks */
     m[1].n_out = 0; put(0, AHI_SEND, s, sizeof s); run(3000); CHECK(get(1, AHI_MESSAGE));
 }
 
@@ -434,6 +533,22 @@ static void test_no_radio(void)
     CHECK(ask(0, AHI_INFO, NULL, 0));
 }
 
+static void test_sx1262(void)                                                  /* alone, with the other chip, and with a TCXO */
+{
+    static const int mix[][2] = { { 1, 0 }, { 2, 2 }, { 7, 5 } };
+    for (size_t i = 0; i < sizeof mix / sizeof *mix; i++) {
+        v2_nodes = mix[i][0]; v2_tcxo = mix[i][1];
+        pair();
+        for (int k = 0; k < 2; k++) CHECK(m[k].app.radio[0].chip == (v2_nodes & 1 << k ? CHIP_SX126X : CHIP_SX127X));
+        test_message(); test_stuck_radio(); test_key_by_radio(); test_fsk();
+    }
+    v2_nodes = 1; v2_tcxo = 0;                                                 /* the BUSY wire is missing: not found, and it does not hang */
+    memset(m, 0, sizeof m);
+    factory(0, false); m[0].chip[0].v2.no_busy = true; provision(0, 0); run(500);
+    CHECK(!m[0].app.radio[0].present && !m[0].app.running && ask(0, AHI_INFO, NULL, 0));
+    v2_nodes = 0;
+}
+
 static void test_store_power_loss(void)     /* cut the power after every possible byte */
 {
     for (int cut = 0; cut < 1600; cut++) {
@@ -477,7 +592,7 @@ int main(void)
 {
 #define T(f) do { printf("%s\n", #f); fflush(stdout); f(); } while (0)
     T(test_provisioning); T(test_message); T(test_monitor_and_slow_host); T(test_stuck_radio); T(test_reboot_counter);
-    T(test_key_by_radio); T(test_old_config); T(test_fsk); T(test_two_radios); T(test_no_radio); T(test_store_power_loss); T(test_host_fuzz);
+    T(test_key_by_radio); T(test_old_config); T(test_fsk); T(test_sx1262); T(test_two_radios); T(test_no_radio); T(test_store_power_loss); T(test_host_fuzz);
     printf("all firmware-core tests passed\n");
     return 0;
 }

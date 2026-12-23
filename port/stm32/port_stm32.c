@@ -37,6 +37,7 @@ typedef struct { GPIO_TypeDef *port; uint16_t pin; } pin_t;
 static const pin_t NSS[2] = { { GPIOA, GPIO_PIN_4 }, { GPIOA, GPIO_PIN_2 } };
 static const pin_t RST[2] = { { GPIOA, GPIO_PIN_3 }, { GPIOA, GPIO_PIN_1 } };
 static const pin_t DIO0[2] = { { GPIOB, GPIO_PIN_0 }, { GPIOB, GPIO_PIN_1 } };
+#define BUSY     GPIOB, GPIO_PIN_5                              /* of an SX126x as radio 1. It is DIO1 on the boards with an SX127x, which is not used */
 #define BUTTON   GPIOA, GPIO_PIN_0
 #define HOST_IRQ GPIOB, GPIO_PIN_10
 
@@ -132,6 +133,8 @@ static void b_delay(void *c, uint32_t ms) { (void)c; HAL_Delay(ms); }
 static uint32_t b_millis(void *c) { (void)c; return HAL_GetTick(); }
 static bool b_dio0(void *c, int r) { (void)c; return HAL_GPIO_ReadPin(DIO0[r].port, DIO0[r].pin) == GPIO_PIN_SET; }
 
+static bool b_busy(void *c, int r) { (void)c; return r || HAL_GPIO_ReadPin(BUSY) == GPIO_PIN_SET; }     /* radio 2 has no such wire */
+
 static void b_read(void *c, int p, uint32_t o, void *d, uint32_t n) { (void)c; memcpy(d, (const void *)(STORE_ADDR(p) + o), n); }
 
 static bool b_erase(void *c, int p)
@@ -194,7 +197,7 @@ static void b_reboot(void *c) { (void)c; NVIC_SystemReset(); }
 static void b_uid(void *c, uint8_t uid[12]) { (void)c; memcpy(uid, (const void *)UID_BASE, 12); }
 
 static const board_t board = {
-    .bus = { b_select, b_xfer, b_reset, b_delay }, .flash = { STORE_PAGE, b_read, b_erase, b_write },
+    .bus = { b_select, b_xfer, b_reset, b_delay, b_busy }, .flash = { STORE_PAGE, b_read, b_erase, b_write },
     .n_radios = 2, .board_id = BOARD_ID, .millis = b_millis, .dio0 = b_dio0, .link_space = b_space,
     .link_write = b_link_write, .led = b_led, .reboot = b_reboot, .uid = b_uid
 };
@@ -238,6 +241,7 @@ static void peripherals(void)
         gpio(NSS[r].port, NSS[r].pin, GPIO_MODE_OUTPUT_PP, GPIO_NOPULL, GPIO_SPEED_FREQ_HIGH);
         gpio(DIO0[r].port, DIO0[r].pin, GPIO_MODE_INPUT, GPIO_PULLDOWN, GPIO_SPEED_FREQ_LOW);
     }
+    gpio(BUSY, GPIO_MODE_INPUT, GPIO_PULLUP, GPIO_SPEED_FREQ_LOW);     /* not connected = always busy = there is no SX126x */
     gpio(GPIOA, GPIO_PIN_0, GPIO_MODE_INPUT, GPIO_PULLUP, GPIO_SPEED_FREQ_LOW);
     HAL_GPIO_WritePin(GPIOC, GPIO_PIN_13, GPIO_PIN_SET);
     gpio(GPIOC, GPIO_PIN_13, GPIO_MODE_OUTPUT_PP, GPIO_NOPULL, GPIO_SPEED_FREQ_LOW);

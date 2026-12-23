@@ -7,23 +7,26 @@ Everything in an ARISR module that does not depend on the microcontroller. `firm
 
 | File | Purpose |
 |---|---|
-| `source/sx127x.c` | SX1276/77/78/79 driver: LoRa (sync word `0xA5`, CAD, Semtech errata 2.1 and 2.3) and FSK at 50 kbit/s |
+| `source/arisr_radio.c` | Finds out which radio chip is connected |
+| `source/sx127x.c` | SX1276/77/78/79: LoRa (sync word `0xA5`, CAD, Semtech errata 2.1 and 2.3) and FSK at 50 kbit/s |
+| `source/sx126x.c` | SX1262/SX1268: the same on the air. Finds a TCXO by itself; errata 15.1, 15.2 and 15.4 |
 | `source/arisr_app.c` | Module application: radios, protocol, commands of the host, LEDs, recovery of a hung radio |
 | `source/arisr_host.c` | Framing of the host interface, the same over USB serial and SPI |
 | `source/arisr_store.c` | Configuration and frame counter in two flash pages; survives a power cut at any byte |
 | `port/stm32/` | Board support and build rules shared by STM32F103 and STM32F411 |
-| `emulation/` | Two boards with the **real binary** in [Renode](https://renode.io), joined by an SX1276 model |
+| `emulation/` | Two boards with the **real binary** in [Renode](https://renode.io), joined by models of the SX1276 and SX1262 |
 
 The protocol itself is in [`lib-protoarisr-c`](https://github.com/aris-radio/lib-protoarisr-c); clone it next to this repository.
 
 ## Tests
 
 ```bash
-make test                                             # register-level SX1276 model, ASan + UBSan
+make test                                             # models of the SX1276 and SX1262, ASan + UBSan
 emulation/run.sh f411 ../firmware-stm32f4xx/bin/*.elf # end to end, needs Renode and lib-arisr-c
+emulation/run.sh f411 ../firmware-stm32f4xx/bin/*.elf sx1262    # an SX1276 on one board and an SX1262 on the other
 ```
 
-What they cover: provisioning, reliable delivery with a corrupted chunk, fragmentation, LoRa and FSK, reboot without reusing a
+What they cover: provisioning, reliable delivery with a corrupted chunk, fragmentation, LoRa and FSK, both chips and one with the other, reboot without reusing a
 counter, a hung radio, a host that stops reading, two radios, loss of power after every byte written to flash, and
 300 000 steps of random host input.
 
@@ -38,10 +41,12 @@ Both boards use the same map.
 |---|---|---|---|
 | PA4 / PA2 | NSS radio 1 / 2 | PB12 | HOST_NSS |
 | PA3 / PA1 | RESET radio 1 / 2 | PB13 | HOST_SCK |
-| PB0 / PB1 | DIO0 radio 1 / 2 | PB14 | HOST_MISO |
+| PB0 / PB1 | DIO0 radio 1 / 2 (DIO1 of an SX1262) | PB14 | HOST_MISO |
 | PA5 PA6 PA7 | SCK MISO MOSI, both radios | PB15 | HOST_MOSI |
 | PA9 / PA10 | UART TX / RX, 115200 8N1 | PB10 | HOST_IRQ, high = the module has something to say |
 | PC13 / PB8 / PB9 | LED status (active low) / TX / RX | PA0 | button to GND: broadcasts a test message |
+
+An SX1262 goes in radio 1 and also needs BUSY on PB5, which on the boards with an SX1276 is an unused DIO1.
 
 Status LED: one blink every 2 s = running, 0.5 s = no network configured, 0.2 s = no radio found.
 

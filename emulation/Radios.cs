@@ -1,8 +1,8 @@
 // Copyright (C) 2025-2026 - ARIS Alliance
 // SPDX-License-Identifier: GPL-2.0-or-later
 //
-// Register-level model of a Semtech SX1276 for Renode, LoRa and FSK packets.
-// GPIO inputs: 0 = NSS, 1 = NRESET. Output: DIO0.
+// Models of the Semtech SX1276 and SX1262 for Renode, LoRa and FSK packets. They hear each other.
+// GPIO inputs: 0 = NSS, 1 = NRESET. Outputs: DIO0, or DIO1 and BUSY.
 using System;
 using Antmicro.Renode.Core;
 using Antmicro.Renode.Logging;
@@ -12,7 +12,15 @@ using Antmicro.Renode.Time;
 
 namespace Antmicro.Renode.Peripherals.SPI
 {
-    public class SX1276 : ISPIPeripheral, IGPIOReceiver, IRadio
+    public interface IArisRadio                                 // what the other end must have equal
+    {
+        bool Fsk { get; }
+        int LoraSync { get; }
+        int Sf { get; }
+        uint FskSync { get; }
+    }
+
+    public class SX1276 : ISPIPeripheral, IGPIOReceiver, IRadio, IArisRadio
     {
         public SX1276(IMachine machine) { this.machine = machine; DIO0 = new GPIO(); Reset(); }
 
@@ -47,15 +55,15 @@ namespace Antmicro.Renode.Peripherals.SPI
 
         public void ReceiveFrame(byte[] frame, IRadio sender)
         {
-            var other = sender as SX1276;
+            var other = sender as IArisRadio;
             if(other != null && Fsk && other.Fsk && (reg[1] & 7) == 5 && !synced)
             {
-                for(int i = 0x28; i < 0x2C; i++) if(fsk[i] != other.fsk[i]) return;
+                if(FskSync != other.FskSync) return;
                 synced = true;
                 Stream(frame, 0, epoch);
                 return;
             }
-            if(other == null || (reg[1] & 0x87) != 0x85 || other.reg[0x39] != reg[0x39] || (other.reg[0x1E] >> 4) != (reg[0x1E] >> 4)) return;
+            if(other == null || (reg[1] & 0x87) != 0x85 || other.Fsk || other.LoraSync != LoraSync || other.Sf != Sf) return;
             Array.Copy(frame, fifo, frame.Length);
             reg[0x10] = 0; reg[0x13] = (byte)frame.Length;
             reg[0x19] = 36; reg[0x1A] = 97;                     // SNR 9 dB, -60 dBm
@@ -69,7 +77,10 @@ namespace Antmicro.Renode.Peripherals.SPI
         public int Sent { get; private set; }
         public int Received { get; private set; }
 
-        private bool Fsk { get { return (reg[1] & 0x80) == 0; } }
+        public int LoraSync { get { return reg[0x39]; } }
+        public int Sf { get { return reg[0x1E] >> 4; } }
+        public uint FskSync { get { return (uint)(fsk[0x28] << 24 | fsk[0x29] << 16 | fsk[0x2A] << 8 | fsk[0x2B]); } }
+        public bool Fsk { get { return (reg[1] & 0x80) == 0; } }
         private static bool Paged(int a) { return a != 1 && !(a >= 6 && a <= 0x0C) && a != 0x40 && a != 0x42 && a != 0x4D; }
 
         // The chunk enters the FIFO at 50 kbit/s: the firmware has to empty it on the way
@@ -176,5 +187,127 @@ namespace Antmicro.Renode.Peripherals.SPI
         private readonly byte[] reg = new byte[128], fsk = new byte[128], fifo = new byte[256];
         private int address, epoch;
         private bool selected, write;
+    }
+
+    public class SX1262 : ISPIPeripheral, IGPIOReceiver, IRadio, IArisRadio
+    {
+        public SX1262(IMachine machine) { this.machine = machine; DIO1 = new GPIO(); BUSY = new GPIO(); Reset(); }
+
+        public void Reset()
+        {
+            Array.Clear(reg, 0, reg.Length); Array.Clear(mod, 0, 8); Array.Clear(pkt, 0, 9);
+            reg[0x740] = 0x14; reg[0x741] = 0x24; reg[0x736] = 0x0D; reg[0x6B8] = 0xA6;
+            type = 0; irq = mask = 0; mode = 2; freq = 0; n = 0; epoch++;
+            DIO1.Unset();
+            Hold(3500);
+        }
+
+        public void OnGPIO(int number, bool value)
+        {
+            if(number == 1) { if(!value) Reset(); return; }
+            if(!value) { n = 0; }
+            else if(selected && n > 0) Run();
+            selected = !value;
+        }
+
+        public byte Transmit(byte data)
+        {
+            if(!selected) return 0xFF;
+            int i = n++ - 1;                                    // byte after the opcode
+            if(i < 0)
+            {
+                if(BUSY.IsSet) this.Log(LogLevel.Error, "SX1262: access while BUSY");
+                op = data;
+                return 0x22;
+            }
+            c[i] = data;
+            int at = c[0] << 8 | c[1];
+            switch(op)
+            {
+            case 0x12: return i == 1 ? (byte)(irq >> 8) : (byte)irq;
+            case 0x13: return i == 1 ? length : (byte)0;
+            case 0x14: return i == 0 ? (byte)0 : Fsk ? (byte)120 : i == 2 ? (byte)36 : (byte)120;       // -60 dBm, SNR 9 dB
+            case 0x15: return 240;
+            case 0x1D: return i >= 3 ? reg[at + i - 3] : (byte)0;
+            case 0x1E: return i >= 2 ? buffer[(byte)(c[0] + i - 2)] : (byte)0;
+            default: return 0;
+            }
+        }
+
+        public void FinishTransmission() { }
+
+        public void ReceiveFrame(byte[] frame, IRadio sender)
+        {
+            var other = sender as IArisRadio;
+            if(other == null || mode != 5 || other.Fsk != Fsk || (Fsk ? other.FskSync != FskSync : other.LoraSync != LoraSync || other.Sf != Sf)) return;
+            if(!Fsk) { Array.Copy(frame, buffer, frame.Length); length = (byte)frame.Length; Received++; Flag(0x16); return; }
+            Flag(0x0C);
+            After((ulong)frame.Length * 160, epoch, () => { Array.Copy(frame, 1, buffer, 0, frame.Length - 1); length = frame[0]; Received++; Flag(0x02); });
+        }
+
+        public int Channel { get { return (int)(freq >> 6); } set { } }         // in the steps of the SX1276
+        public event Action<IRadio, byte[]> FrameSent;
+        public GPIO DIO1 { get; private set; }
+        public GPIO BUSY { get; private set; }
+        public int Sent { get; private set; }
+        public int Received { get; private set; }
+        public bool Fsk { get { return type == 0; } }
+        public int LoraSync { get { return (reg[0x740] & 0xF0) | reg[0x741] >> 4; } }
+        public int Sf { get { return mod[0]; } }
+        public uint FskSync { get { return (uint)(reg[0x6C0] << 24 | reg[0x6C1] << 16 | reg[0x6C2] << 8 | reg[0x6C3]); } }
+
+        private void Run()
+        {
+            int len = n - 1;
+            switch(op)
+            {
+            case 0x80: mode = 2 + c[0]; epoch++; break;
+            case 0x02: irq &= ~(c[0] << 8 | c[1]); Update(); break;
+            case 0x08: mask = c[2] << 8 | c[3]; Update(); break;
+            case 0x0D: for(int i = 2; i < len; i++) reg[(c[0] << 8 | c[1]) + i - 2] = c[i]; break;
+            case 0x0E: for(int i = 1; i < len; i++) buffer[(byte)(c[0] + i - 1)] = c[i]; break;
+            case 0x86: freq = (uint)(c[0] << 24 | c[1] << 16 | c[2] << 8 | c[3]); break;
+            case 0x89: Hold(3500); break;
+            case 0x8A: type = c[0]; break;
+            case 0x8B: Array.Copy(c, mod, len); break;
+            case 0x8C: Array.Copy(c, pkt, len); break;
+            case 0x82: mode = 5; epoch++; break;
+            case 0x83:
+                mode = 6;
+                int size = pkt[Fsk ? 6 : 3];
+                var frame = new byte[size + (Fsk ? 1 : 0)];
+                Array.Copy(buffer, 0, frame, Fsk ? 1 : 0, size);
+                if(Fsk) frame[0] = (byte)size;
+                After(Fsk ? (ulong)(12 + size) * 160 : AirtimeUs(size), ++epoch, () => { mode = 3; Sent++; FrameSent?.Invoke(this, frame); Flag(0x01); });
+                break;
+            case 0xC5: mode = 7; After(5000, ++epoch, () => { mode = 3; Flag(0x80); }); break;
+            }
+        }
+
+        private void Hold(ulong us)
+        {
+            BUSY.Set();
+            int mine = ++hold;
+            machine.ScheduleAction(TimeInterval.FromMicroseconds(us), _ => { if(mine == hold) BUSY.Unset(); });
+        }
+
+        private void Flag(int bits) { irq |= bits; Update(); }
+        private void Update() { DIO1.Set((irq & mask) != 0); }
+        private void After(ulong us, int mine, Action what) { machine.ScheduleAction(TimeInterval.FromMicroseconds(us), _ => { if(mine == epoch) what(); }); }
+
+        private ulong AirtimeUs(int size)
+        {
+            int sf = mod[0], bw = 125 << (mod[1] - 4);
+            double symbol = 1000.0 * (1 << sf) / bw;
+            double m = Math.Max(Math.Ceiling((8.0 * size - 4 * sf + 28 + 16) / (4 * (sf - 2 * mod[3]))) * (mod[2] + 4), 0) + 8;
+            return (ulong)((12.25 + m) * symbol);
+        }
+
+        private readonly IMachine machine;
+        private readonly byte[] reg = new byte[0x1000], mod = new byte[8], pkt = new byte[9], c = new byte[300], buffer = new byte[256];
+        private byte op, length;
+        private int n, type, irq, mask, mode, epoch, hold;
+        private uint freq;
+        private bool selected;
     }
 }

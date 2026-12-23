@@ -12,7 +12,7 @@
 #include "arisr_host.h"
 #include "arisr_region.h"
 #include "arisr_store.h"
-#include "sx127x.h"
+#include "arisr_radio.h"
 
 #ifndef ARISR_FW_VERSION
 #define ARISR_FW_VERSION "0.0.0"                               /* the Makefile of the board sets it */
@@ -22,12 +22,12 @@ enum { LINK_UART, LINK_SPI, LINKS };
 enum { LED_STATUS, LED_TX, LED_RX };
 
 typedef struct {
-    sx127x_bus_t  bus;
+    radio_bus_t  bus;
     store_flash_t flash;
     uint8_t  n_radios;                                         /* sockets that may hold a radio */
     uint8_t  board_id;                                         /* 1 = STM32F103 prototype, 4 = STM32F411 module */
     uint32_t (*millis)(void *ctx);
-    bool     (*dio0)(void *ctx, int radio);                    /* level of the pin */
+    bool     (*dio0)(void *ctx, int radio);                    /* level of the interrupt pin: DIO0 of an SX127x, DIO1 of an SX126x */
     size_t   (*link_space)(void *ctx, int link);               /* free bytes in the transmit ring */
     void     (*link_write)(void *ctx, int link, const uint8_t *d, size_t n);
     void     (*led)(void *ctx, int led, bool on);
@@ -55,10 +55,10 @@ typedef struct {
     void *ctx;
     app_config_t cfg, edit;                                    /* running, and being edited by the host */
     store_t  store;
-    sx127x_t radio[2];
+    radio_t radio[2];
     arisr_node_t node;
     ahi_parser_t in;
-    sx127x_packet_t pkt;
+    radio_packet_t pkt;
     uint8_t  mac[6];
     uint32_t rng, next_poll, led_off[3], blink;
     int      link, in_link;

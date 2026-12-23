@@ -70,7 +70,7 @@ static bool on_send(void *ctx, uint8_t net, const uint8_t *buf, size_t len)
 {
     app_t *a = ctx;
     int r = radio_of(a, net);
-    if (!sx127x_send(&a->radio[r], buf, len)) return false;
+    if (!radio_send(&a->radio[r], buf, len)) return false;
     a->tx_radio = (int8_t)r;
     a->tx_deadline = a->b->millis(a->ctx) + TX_TIMEOUT_MS;
     flash_led(a, LED_TX, 60);
@@ -78,7 +78,7 @@ static bool on_send(void *ctx, uint8_t net, const uint8_t *buf, size_t len)
     return true;
 }
 
-static bool on_busy(void *ctx, uint8_t net) { app_t *a = ctx; return sx127x_busy(&a->radio[radio_of(a, net)]); }
+static bool on_busy(void *ctx, uint8_t net) { app_t *a = ctx; return radio_busy(&a->radio[radio_of(a, net)]); }
 
 static uint32_t on_random(void *ctx)               /* only for back-off jitter, never for keys or nonces */
 {
@@ -232,8 +232,8 @@ static bool start_radio(app_t *a)
         n.nets[i].is_public = c->net_public[i];
     }
     for (int i = 0; i < a->b->n_radios && i < 2; i++) {
-        sx127x_cfg_t r = { c->freq[i] ? c->freq[i] : g->freq_hz, g->bw_hz, c->sf, g->cr, c->power < g->eirp_dbm ? c->power : g->eirp_dbm, ARISR_SYNC_WORD, c->radio == 1 };
-        sx127x_init(&a->radio[i], &a->b->bus, a->ctx, i, &r);
+        radio_cfg_t r = { c->freq[i] ? c->freq[i] : g->freq_hz, g->bw_hz, c->sf, g->cr, c->power < g->eirp_dbm ? c->power : g->eirp_dbm, ARISR_SYNC_WORD, c->radio == 1 };
+        radio_init(&a->radio[i], &a->b->bus, a->ctx, i, &r);
     }
     if (!a->radio[0].present) return false;
     store_get(&a->store, TAG_COUNTER, &counter, sizeof counter);
@@ -522,15 +522,15 @@ bool app_poll(app_t *a)
     if (!a->running) return true;
 
     for (int r = 0; r < 2; r++) {
-        if (!a->radio[r].present || (!a->b->dio0(a->ctx, r) && !sx127x_streaming(&a->radio[r]))) continue;
-        sx127x_event_t what = sx127x_service(&a->radio[r], &a->pkt);
-        if (what == SX_NONE && sx127x_streaming(&a->radio[r])) continue;       /* looked at again within 1 ms */
+        if (!a->radio[r].present || (!a->b->dio0(a->ctx, r) && !radio_streaming(&a->radio[r]))) continue;
+        radio_event_t what = radio_service(&a->radio[r], &a->pkt);
+        if (what == RADIO_NONE && radio_streaming(&a->radio[r])) continue;       /* looked at again within 1 ms */
         idle = false;
         switch (what) {
-        case SX_TX_DONE:
+        case RADIO_TX_DONE:
             if (a->tx_radio == r) { a->tx_radio = -1; arisr_node_tx_done(&a->node, now); }
             break;
-        case SX_RX_DONE:
+        case RADIO_RX_DONE:
             flash_led(a, LED_RX, 60);
             chunk_report(a, 0, r, a->pkt.rssi, a->pkt.snr, a->pkt.data, a->pkt.len);
             arisr_node_rx(&a->node, a->pkt.data, a->pkt.len, a->pkt.rssi, a->pkt.snr, now);
@@ -540,10 +540,10 @@ bool app_poll(app_t *a)
         a->next_poll = now;
     }
     if (a->tx_radio >= 0 && (int32_t)(now - a->tx_deadline) >= 0) {    /* the chip hung or was reset by a brown-out */
-        sx127x_t *r = &a->radio[a->tx_radio];
-        const sx127x_cfg_t c = r->cfg;
+        radio_t *r = &a->radio[a->tx_radio];
+        const radio_cfg_t c = r->cfg;
         a->tx_radio = -1;
-        if (!sx127x_init(r, &a->b->bus, a->ctx, r->index, &c)) { a->b->reboot(a->ctx); return true; }
+        if (!radio_init(r, &a->b->bus, a->ctx, r->index, &c)) { a->b->reboot(a->ctx); return true; }
         arisr_node_tx_done(&a->node, now);
         a->next_poll = now;
     }
