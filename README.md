@@ -30,8 +30,7 @@ What they cover: provisioning, reliable delivery with a corrupted chunk, fragmen
 counter, a hung radio, a host that stops reading, two radios, loss of power after every byte written to flash, and
 300 000 steps of random host input.
 
-What they do **not** cover: real radio, real timing of the SPI slave (Renode has no SPI slave mode), power consumption.
-Nothing here has been run on physical hardware yet.
+The emulator does not model the SPI slave mode, the power consumption or the real waves. [State of each part](https://aris-radio.github.io/documentation/status.html).
 
 ## Pins
 
