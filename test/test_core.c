@@ -292,6 +292,52 @@ static void test_reboot_counter(void)
     }
 }
 
+static bool give_key(int i, const uint8_t mac[6], uint8_t admin, uint8_t serial, uint8_t key)
+{
+    uint8_t c[45];
+    memcpy(c, mac, 6); memset(c + 6, admin, 16); memset(c + 22, 0, 6); c[27] = serial; c[28] = 0; memset(c + 29, key, 16);
+    m[i].n_out = 0; put(i, AHI_SET_KEY, c, sizeof c); run(4000);
+    const ahi_parser_t *p = get(i, AHI_KEY_RESULT);
+    return p && p->len == 7 && !memcmp(p->buf, mac, 6) && p->buf[6] == 0;
+}
+
+static void test_key_by_radio(void)
+{
+    pair();
+    uint8_t adm[18] = { CFG_ADMIN, 16 }, k9[16], s[] = { 1, 0, 1, 0,0,0,0,0,0, 'z' }, zero = 0;
+    memset(adm + 2, 7, 16); memset(k9, 9, 16); memcpy(s + 3, m[1].app.mac, 6);
+    CHECK(!give_key(0, m[1].app.mac, 7, 1, 9));                                /* it has no administration key: it does not obey */
+    put(1, AHI_SET_CONFIG, adm, sizeof adm); put(1, AHI_SAVE, NULL, 0); run(15000);
+    const ahi_parser_t *p = ask(1, AHI_GET_CONFIG, NULL, 0); CHECK(p && p->buf[p->len - 3] == CFG_ADMIN && p->buf[p->len - 1] == 1);
+    CHECK(!give_key(0, m[1].app.mac, 8, 2, 9) && !m[1].app.node.alt_for);      /* another administration key */
+    CHECK(give_key(0, m[1].app.mac, 7, 5, 8) && m[1].app.cfg.next_net == 1);
+    CHECK(!give_key(0, m[1].app.mac, 7, 5, 9) && !give_key(0, m[1].app.mac, 7, 4, 9) && m[1].app.cfg.next_key[0] == 8);    /* old orders */
+    CHECK(give_key(0, m[1].app.mac, 7, 6, 9));
+    m[0].n_out = 0; put(0, AHI_USE_KEY, &zero, 1); CHECK(get(0, AHI_ERROR));   /* it does not have the key itself */
+    CHECK(give_key(0, m[0].app.mac, 0, 0, 9));
+    power_on(1); CHECK(m[1].app.running && m[1].app.node.alt_for == 1);        /* it was stored */
+    run(20000); CHECK(memcmp(m[0].app.cfg.net_key[0], k9, 16));                /* nobody changes until told */
+    put(1, AHI_SET_CONFIG, (const uint8_t[]){ CFG_POWER, 1, 5 }, 3);           /* unsaved edits survive the change */
+    m[0].n_out = 0; put(0, AHI_USE_KEY, &zero, 1); CHECK(get(0, AHI_OK));
+    run(5000);
+    for (int i = 0; i < 2; i++) CHECK(!memcmp(m[i].app.cfg.net_key[0], k9, 16) && !memcmp(m[i].app.edit.net_key[0], k9, 16) && !m[i].app.cfg.next_net);
+    CHECK(m[1].app.edit.power == 5 && m[1].app.cfg.power != 5);
+    power_on(0); power_on(1); run(20000);
+    CHECK(!memcmp(m[1].app.node.nets[0].key, k9, 16) && !m[1].app.node.alt_for);
+    m[1].n_out = 0; put(0, AHI_SEND, s, sizeof s); run(4000); CHECK(get(1, AHI_MESSAGE));
+    s[0] = 1 | ARISR_SEND_ADMIN;                                               /* a host cannot send orders of its own */
+    m[1].n_out = 0; put(0, AHI_SEND, s, sizeof s); run(4000); CHECK(get(1, AHI_MESSAGE));
+}
+
+static void test_old_config(void)                                              /* stored by the firmware 2.0 */
+{
+    factory(0, false); provision(0, 0); run(200);
+    app_config_t c = m[0].app.cfg;
+    CHECK(store_put(&m[0].app.store, 1, &c, APP_CONFIG_V1));
+    power_on(0);
+    CHECK(m[0].app.running && !m[0].app.cfg.has_admin && !m[0].app.cfg.next_net && m[0].app.cfg.hello_s == c.hello_s);
+}
+
 static void test_two_radios(void)
 {
     memset(m, 0, sizeof m);
@@ -353,7 +399,7 @@ int main(void)
 {
 #define T(f) do { printf("%s\n", #f); fflush(stdout); f(); } while (0)
     T(test_provisioning); T(test_message); T(test_monitor_and_slow_host); T(test_stuck_radio); T(test_reboot_counter);
-    T(test_two_radios); T(test_no_radio); T(test_store_power_loss); T(test_host_fuzz);
+    T(test_key_by_radio); T(test_old_config); T(test_two_radios); T(test_no_radio); T(test_store_power_loss); T(test_host_fuzz);
     printf("all firmware-core tests passed\n");
     return 0;
 }

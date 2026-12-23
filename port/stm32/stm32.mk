@@ -10,7 +10,7 @@ STARTUP    = cmsis/device/source/startup_$(MCU).s
 OBJ        = $(addprefix obj/,$(notdir $(SRC:.c=.o))) obj/startup.o
 INC        = -Icmsis/include -Icmsis/device/include -Icore/include -Ihal/include -I$(CORE)/include -I$(PROTO)/include
 ARCH       = -mthumb -mcpu=$(CPU)
-CFLAGS     = -std=gnu11 -Os -g $(ARCH) $(INC) -D$(DMCU) -DUSE_HAL_DRIVER $(DEFS) -Wall -Wextra -Wno-unused-parameter \
+CFLAGS     = -std=gnu11 -Os -g $(ARCH) $(INC) -D$(DMCU) -DUSE_HAL_DRIVER -DARISR_FW_VERSION='"$(VERSION:v%=%)"' $(DEFS) -Wall -Wextra -Wno-unused-parameter \
              -Wno-unused-const-variable -ffunction-sections -fdata-sections -fno-common -fstack-usage -MMD
 LDFLAGS    = $(ARCH) -T$(LDSCRIPT) -L$(CORE)/port/stm32 --specs=nano.specs --specs=nosys.specs -Wl,--gc-sections -Wl,-Map=$(OUT).map
 VPATH      = $(sort $(dir $(SRC)))

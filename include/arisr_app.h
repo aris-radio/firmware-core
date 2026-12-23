@@ -8,12 +8,15 @@
  */
 #ifndef ARISR_APP_H
 #define ARISR_APP_H
+#include <stddef.h>
 #include "arisr_host.h"
 #include "arisr_region.h"
 #include "arisr_store.h"
 #include "sx127x.h"
 
-#define ARISR_FW_VERSION "2.0.0"
+#ifndef ARISR_FW_VERSION
+#define ARISR_FW_VERSION "0.0.0"                               /* the Makefile of the board sets it */
+#endif
 
 enum { LINK_UART, LINK_SPI, LINKS };
 enum { LED_STATUS, LED_TX, LED_RX };
@@ -40,7 +43,11 @@ typedef struct {                                               /* stored as is: 
     uint16_t hello_s;
     int32_t  lat_e7, lon_e7;
     uint32_t freq[2];
+    uint8_t  next_net, has_admin;                              /* next_net: 1 + network that has a next key, 0 = none */
+    uint8_t  next_key[16], admin_key[16];
+    uint32_t serial[2];                                        /* of the last order obeyed */
 } app_config_t;
+#define APP_CONFIG_V1 offsetof(app_config_t, next_net)         /* size stored by the firmware 2.0 */
 
 typedef struct {
     const board_t *b;
@@ -58,6 +65,10 @@ typedef struct {
     bool     running, monitor;
     uint32_t in_at;                                            /* when the last byte of the host arrived */
     uint32_t counter_floor, tx_deadline;
+    struct { uint8_t len, from[6], buf[48]; } admin;           /* orders */
+    uint8_t  admin_net;                                        /* received, waiting for app_poll() */
+    struct { bool on; uint8_t mac[6], key[16]; uint64_t serial; } order;    /* sent, waiting for the answer */
+    uint8_t  key_changed;                                      /* 1 + network that has moved to its next key */
     uint32_t reboot_at, lost;                                  /* lost: reports the host was too slow for */
 } app_t;
 

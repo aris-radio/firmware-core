@@ -85,5 +85,24 @@ list(b.events(1))
 assert a.wait(a.send("after the restart", to=ib.mac, reliable=True))
 assert [m.data for m in b.messages(3)] == [b"after the restart"]
 print("ok   accepts new messages at once after a restart")
+
+# The network moves to another key by radio
+admin, key = bytes(range(100, 116)), bytes(range(50, 66))
+assert not a.set_key(key, ib.mac, admin, timeout=10), "obeyed without an administration key"
+b.configure(admin_key=admin)
+until("restarts with an administration key", lambda: b.info().state == "running")
+assert a.wait(a.send("again", to=ib.mac, reliable=True))
+assert a.set_key(key, ib.mac, admin) and a.set_key(key)
+a.use_key()
+time.sleep(5)
+list(b.events(1))
+for restart in (False, True):
+    if restart:
+        b.request(0x03)
+        time.sleep(1)
+        until("restarts with the new key", lambda: b.info().state == "running")
+    assert a.wait(a.send("new key", to=ib.mac, reliable=True))
+    assert [m.data for m in b.messages(3)] == [b"new key"]
+print("ok   the network changes its key by radio")
 print("    ", a.stats())
 print("emulation test passed")

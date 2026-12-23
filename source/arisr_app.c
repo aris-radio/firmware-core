@@ -92,6 +92,14 @@ static bool on_reserve(void *ctx, uint32_t limit) { app_t *a = ctx; return store
 static void on_message(void *ctx, const arisr_msg_t *m)
 {
     app_t *a = ctx;
+    if (m->admin) {                                            /* answered from app_poll(), with less stack in use */
+        if (!m->authenticated || a->admin.len || m->len > sizeof a->admin.buf) return;
+        memcpy(a->admin.buf, m->data, m->len);
+        memcpy(a->admin.from, m->origin, 6);
+        a->admin.len = (uint8_t)m->len;
+        a->admin_net = m->net;
+        return;
+    }
     uint8_t h[19] = { m->net, m->authenticated, m->hops };
     memcpy(h + 3, m->origin_net, 4);
     memcpy(h + 7, m->origin, 6);
@@ -117,7 +125,7 @@ static void on_event(void *ctx, const arisr_evt_t *e)
         b[7] = p != NULL;
         b[8] = p ? p->metric : ARISR_METRIC_INF;
         report(a, AHI_PEER, b, 9);
-    }
+    } else if (e->type == ARISR_EVT_KEY) a->key_changed = (uint8_t)(e->net + 1);
 }
 
 static const arisr_ops_t node_ops = { on_send, on_busy, on_random, on_reserve, on_message, on_event };
@@ -141,6 +149,7 @@ static ARISR_ERR set_item(app_config_t *c, uint8_t id, const uint8_t *v, uint8_t
                                     [CFG_HELLO_S] = 2, [CFG_POSITION] = 8, [CFG_MAC] = 6, [CFG_FREQ_A] = 4, [CFG_FREQ_B] = 4 };
     if (id == CFG_NET_A || id == CFG_NET_B) {
         int i = id - CFG_NET_A;
+        if (c->next_net == i + 1) c->next_net = 0;
         if (n == 0) { if (c->n_nets > i) c->n_nets = (uint8_t)i; return kARISR_OK; }
         if ((n != 4 && n != 20) || i > c->n_nets) return kARISR_ERR_INVALID_ARGUMENT;
         memcpy(c->net_id[i], v, 4);
@@ -148,6 +157,14 @@ static ARISR_ERR set_item(app_config_t *c, uint8_t id, const uint8_t *v, uint8_t
         c->net_public[i] = n == 4;
         if (n == 20) memcpy(c->net_key[i], v + 4, 16);
         if (c->n_nets == i) c->n_nets++;
+        return kARISR_OK;
+    }
+    if (id == CFG_ADMIN) {
+        if (n != 0 && n != 16) return kARISR_ERR_INVALID_ARGUMENT;
+        memset(c->admin_key, 0, 16);
+        memcpy(c->admin_key, v, n);
+        c->has_admin = n != 0;
+        c->serial[0] = c->serial[1] = 0;
         return kARISR_OK;
     }
     if (id == 0 || id > CFG_FREQ_B || n != size[id]) return kARISR_ERR_INVALID_ARGUMENT;
@@ -184,6 +201,7 @@ static void get_config(app_t *a)
     ITEM(CFG_POSITION, 8); p = be(be(p, (uint32_t)c->lat_e7, 4), (uint32_t)c->lon_e7, 4);
     for (int i = 0; i < 2; i++) { ITEM(CFG_FREQ_A + i, 4); p = be(p, c->freq[i], 4); }
     for (int i = 0; i < c->n_nets; i++) { ITEM(CFG_NET_A + i, 4); memcpy(p, c->net_id[i], 4); p += 4; }   /* never the key */
+    ITEM(CFG_ADMIN, 1); *p++ = c->has_admin;
 #undef ITEM
     report(a, AHI_GET_CONFIG | 0x80, b, (size_t)(p - b));
 }
@@ -211,7 +229,9 @@ static bool start_radio(app_t *a)
     }
     if (!a->radio[0].present) return false;
     store_get(&a->store, TAG_COUNTER, &counter, sizeof counter);
-    return arisr_node_init(&a->node, &n, &node_ops, a, counter, a->b->millis(a->ctx)) == kARISR_OK;
+    if (arisr_node_init(&a->node, &n, &node_ops, a, counter, a->b->millis(a->ctx)) != kARISR_OK) return false;
+    if (c->next_net) arisr_node_next_key(&a->node, (uint8_t)(c->next_net - 1), c->next_key);
+    return true;
 }
 
 enum { STATE_RUNNING, STATE_UNPROVISIONED, STATE_NO_RADIO };
@@ -225,7 +245,7 @@ void app_init(app_t *a, const board_t *b, void *ctx)
     a->ctx = ctx;
     a->tx_radio = -1;
     store_open(&a->store, &b->flash, ctx);
-    if (store_get(&a->store, TAG_CONFIG, &a->cfg, sizeof a->cfg) != sizeof a->cfg || a->cfg.version != 1) defaults(&a->cfg);
+    if (store_get(&a->store, TAG_CONFIG, &a->cfg, sizeof a->cfg) < (int)APP_CONFIG_V1 || a->cfg.version != 1) defaults(&a->cfg);
     a->edit = a->cfg;
 
     b->uid(ctx, uid);
@@ -244,6 +264,61 @@ void app_init(app_t *a, const board_t *b, void *ctx)
     a->running = start_radio(a);
     uint8_t s = state(a);
     for (int l = LINKS - 1; l >= 0; l--) { a->link = l; report(a, AHI_READY, &s, 1); }     /* ends on the UART */
+}
+
+/* ---- keys by radio ---- */
+
+static ARISR_ERR next_key(app_t *a, uint8_t net, const uint8_t key[16])
+{
+    app_config_t *both[2] = { &a->cfg, &a->edit };
+    ARISR_ERR e = a->running ? arisr_node_next_key(&a->node, net, key) : kARISR_ERR_ROLE;
+    if (e == kARISR_OK && a->node.alt_for == net + 1 && !a->node.alt_old)      /* otherwise it is the current one */
+        for (int i = 0; i < 2; i++) { both[i]->next_net = (uint8_t)(net + 1); memcpy(both[i]->next_key, key, 16); }
+    return e;
+}
+
+static bool save_running(app_t *a) { return store_put(&a->store, TAG_CONFIG, &a->cfg, sizeof a->cfg); }
+
+/* Order: 1 net_id(4) key(16). Answer: 0x81 ARISR_ERR */
+static void admin_poll(app_t *a)
+{
+    if (a->key_changed) {
+        uint8_t i = (uint8_t)(a->key_changed - 1), old[16];
+        a->key_changed = 0;
+        memcpy(old, a->cfg.net_key[i], 16);
+        memcpy(a->cfg.net_key[i], a->node.cfg.nets[i].key, 16);
+        if (!memcmp(a->edit.net_key[i], old, 16)) memcpy(a->edit.net_key[i], a->cfg.net_key[i], 16);
+        a->cfg.next_net = a->edit.next_net = 0;
+        memset(a->cfg.next_key, 0, 16);
+        memset(a->edit.next_key, 0, 16);
+        save_running(a);                                       /* if it fails, the next boot has both keys and changes again */
+    }
+    if (!a->admin.len) return;
+
+    uint8_t *m = a->admin.buf, *b = m + 6;
+    size_t len = a->admin.len;
+    uint64_t serial;
+    a->admin.len = 0;
+    if (a->cfg.has_admin && arisr_admin_open(a->cfg.admin_key, false, a->mac, m, len, &serial) == 21 && b[0] == 1) {
+        if (serial <= ((uint64_t)a->cfg.serial[0] << 32 | a->cfg.serial[1])) return;       /* an old order, recorded */
+        ARISR_ERR e = kARISR_ERR_NOT_SAME_ID;
+        uint8_t answer[2] = { 0x81 }, out[2 + ARISR_ADMIN_EXTRA];
+        for (uint8_t i = 0; i < a->cfg.n_nets; i++) if (!memcmp(a->cfg.net_id[i], b + 1, 4)) { e = next_key(a, i, b + 5); break; }
+        a->cfg.serial[0] = a->edit.serial[0] = (uint32_t)(serial >> 32);
+        a->cfg.serial[1] = a->edit.serial[1] = (uint32_t)serial;
+        if (!save_running(a)) e = kARISR_ERR_NO_RESOURCES;
+        answer[1] = (uint8_t)e;
+        size_t n = arisr_admin_seal(a->cfg.admin_key, true, a->mac, serial, answer, 2, out);
+        arisr_node_send(&a->node, a->admin_net, (const uint8_t (*)[6])a->admin.from, 1, out, (uint16_t)n, ARISR_SEND_RELIABLE | ARISR_SEND_ADMIN, a->b->millis(a->ctx));
+        a->next_poll = a->b->millis(a->ctx);
+    } else if (a->order.on && !memcmp(a->admin.from, a->order.mac, 6) && arisr_admin_open(a->order.key, true, a->order.mac, m, len, &serial) == 2 &&
+               serial == a->order.serial && b[0] == 0x81) {
+        uint8_t r[7];
+        memcpy(r, a->order.mac, 6);
+        r[6] = b[1];
+        memset(&a->order, 0, sizeof a->order);
+        report(a, AHI_KEY_RESULT, r, 7);
+    }
 }
 
 /* ---- commands ---- */
@@ -348,12 +423,44 @@ static void command(app_t *a)
     case AHI_SEND:
         if (n < 3 || n < 3 + 6 * d[2] || !d[2]) break;
         if (!a->running) { error(a, cmd, kARISR_ERR_ROLE); return; }
-        h = arisr_node_send(&a->node, d[1], (const uint8_t (*)[6])(d + 3), d[2], d + 3 + 6 * d[2], (uint16_t)(n - 3 - 6 * d[2]), d[0], now);
+        h = arisr_node_send(&a->node, d[1], (const uint8_t (*)[6])(d + 3), d[2], d + 3 + 6 * d[2], (uint16_t)(n - 3 - 6 * d[2]),
+                            d[0] & (ARISR_SEND_RELIABLE | ARISR_SEND_URGENT), now);
         goto sent;
     case AHI_SEND_COURIER:
         if (n < 11) break;
         if (!a->running) { error(a, cmd, kARISR_ERR_ROLE); return; }
         h = arisr_node_send_courier(&a->node, d[0], d + 1, d + 5, d + 11, (uint16_t)(n - 11), now);
+        goto sent;
+    case AHI_SET_KEY: {                                        /* mac(6) admin_key(16) serial(6) net key(16) */
+        const uint8_t *key = d + 29;
+        if (n != 45 || d[28] >= a->cfg.n_nets || a->cfg.net_public[d[28]]) break;
+        if (!a->running) { error(a, cmd, kARISR_ERR_ROLE); return; }
+        if (!memcmp(d, a->mac, 6)) {
+            uint8_t r[7];
+            memcpy(r, a->mac, 6);
+            r[6] = (uint8_t)next_key(a, d[28], key);
+            if (!r[6] && !save_running(a)) r[6] = kARISR_ERR_NO_RESOURCES;
+            b[0] = b[1] = 0xFF;
+            report(a, cmd | 0x80, b, 2);
+            report(a, AHI_KEY_RESULT, r, 7);
+            return;
+        }
+        uint8_t body[21] = { 1 }, out[21 + ARISR_ADMIN_EXTRA];
+        memcpy(body + 1, a->cfg.net_id[d[28]], 4);
+        memcpy(body + 5, key, 16);
+        a->order.on = true;
+        memcpy(a->order.mac, d, 6);
+        memcpy(a->order.key, d + 6, 16);
+        a->order.serial = (uint64_t)rd(d + 22, 2) << 32 | rd(d + 24, 4);
+        size_t len = arisr_admin_seal(a->order.key, false, a->order.mac, a->order.serial, body, sizeof body, out);
+        h = arisr_node_send(&a->node, d[28], (const uint8_t (*)[6])a->order.mac, 1, out, (uint16_t)len, ARISR_SEND_RELIABLE | ARISR_SEND_ADMIN, now);
+        goto sent;
+    }
+    case AHI_USE_KEY:
+        if (n != 1 || !a->running || arisr_node_use_next_key(&a->node, d[0], now) != kARISR_OK) break;
+        a->next_poll = now;
+        ok(a, cmd);
+        return;
     sent:
         if (h < 0) { error(a, cmd, (ARISR_ERR)-h); return; }
         be(b, (uint32_t)h, 2);
@@ -428,5 +535,6 @@ bool app_poll(app_t *a)
         a->next_poll = now;
     }
     if ((int32_t)(now - a->next_poll) >= 0) a->next_poll = now + arisr_node_poll(&a->node, now);
+    admin_poll(a);
     return idle;
 }

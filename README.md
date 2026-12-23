@@ -64,4 +64,7 @@ A key must never see the same frame counter twice. The module reserves counters 
 cuts are safe. If the flash is wiped **and the same key is loaded again**, only the host can prevent the reuse: the
 drivers send `CFG_COUNTER` = 4 × seconds since 2026-01-01, ahead of what a network can have used.
 
+With `CFG_ADMIN` a module obeys orders by radio: `AHI_SET_KEY` gives it the next key of the network and `AHI_USE_KEY` starts
+the change ([protocol, 4.2](https://github.com/aris-radio/documentation/blob/main/PROTOCOL.md#42-change-of-key)).
+
 GPL-2.0-or-later.
