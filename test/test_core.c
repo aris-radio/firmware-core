@@ -238,12 +238,13 @@ static void test_message(void)
     m[1].n_out = 0;
     const ahi_parser_t *p = ask(0, AHI_SEND, s, 300); CHECK(p && p->len == 2);
     uint8_t h[2] = { p->buf[0], p->buf[1] };
+    uint32_t tx = m[0].app.node.stats.tx;
     corrupt_next = true;                                                       /* the first chunk is lost to noise */
     run(8000);
     p = get(1, AHI_MESSAGE);
     CHECK(p && p->len == 19 + 291 && p->buf[1] == 1 && !memcmp(p->buf + 7, m[0].app.mac, 6) && !memcmp(p->buf + 19, s + 9, 291));
     p = get(0, AHI_RESULT); CHECK(p && !memcmp(p->buf, h, 2) && p->buf[2] == 1);
-    CHECK(m[0].app.node.stats.retries >= 1);
+    CHECK(!corrupt_next && m[0].app.node.stats.tx - tx >= 3);                  /* two chunks, one of them repeated */
     p = ask(0, AHI_PEERS, NULL, 0); CHECK(p && p->len == 29 && (p->buf[1] & 7) == 7 && (int8_t)p->buf[4] == -3);
     CHECK((int16_t)(p->buf[5] << 8 | p->buf[6]) == -157 + 60 - 3);
     p = ask(0, AHI_STATS, NULL, 0); CHECK(p && p->len == sizeof(arisr_stats_t));
