@@ -8,6 +8,7 @@ import time
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "../../lib-arisr-c/python"))
 from arisr import ArisrError, Module, frame  # noqa: E402
+from arisr.survey import summary, survey  # noqa: E402
 
 KEY = bytes(range(16))
 
@@ -64,6 +65,9 @@ big = bytes(i * 7 & 255 for i in range(size))
 assert b.wait(b.send(big, to=ia.mac, reliable=True), 60)
 assert next(a.messages(10)).data == big
 print("ok  ", size, "bytes, fragmented and reassembled")
+t = summary(list(survey(a, ib.mac, count=5, interval=0)))
+assert t["delivered"] == 5 and 5 <= t["transmissions"] <= 10 and t["rssi"] is not None and not t["relayed"], t
+print("ok   link measured:", t)
 try:
     a.send(bytes(ia.max_msg + 100))
     sys.exit("FAIL a message that does not fit was accepted")
