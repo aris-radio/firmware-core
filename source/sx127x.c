@@ -112,6 +112,7 @@ static bool init(radio_t *r)
     wr(r, R_FRF + 2, (uint8_t)frf);
 
     int8_t p = cfg->power_dbm < 2 ? 2 : cfg->power_dbm > 20 ? 20 : cfg->power_dbm;
+    if (cfg->often && p > 17) p = 17;                 /* datasheet 5.4.3: at 20 dBm, 1 % of the time at most */
     bool high = p > 17;
     wr(r, R_PA_CONFIG, (uint8_t)(0x80 | 0x70 | (high ? p - 5 : p - 2)));   /* PA_BOOST */
     wr(r, R_PA_DAC, high ? 0x87 : 0x84);

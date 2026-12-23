@@ -28,6 +28,7 @@ typedef struct {
     uint8_t  sf, cr;                /* 7..12, 5..8 */
     int8_t   power_dbm;             /* 2..20 */
     uint8_t  sync;
+    bool     often;                 /* may transmit more than 1 % of the time: an SX127x does not stand 20 dBm then */
     bool     fsk;                   /* 2-GFSK at 50 kbit/s instead of LoRa: bw_hz, sf, cr and sync are not used */
 } radio_cfg_t;
 

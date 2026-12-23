@@ -525,6 +525,52 @@ static void test_two_radios(void)
     CHECK(m[0].app.node.stats.tx >= 2 && m[0].chip[1].reg[0x22]);              /* announces itself in both */
 }
 
+/* 0 has two radios: orders by LoRa in EU869, and its neighbours by FSK in EU868. 1 only has the first, and 2 only the second */
+static void test_two_profiles(void)
+{
+    for (v2_nodes = 0; v2_nodes < 8; v2_nodes += 7) {                          /* with an SX1276 and with an SX1262 as first radio */
+        memset(m, 0, sizeof m);
+        for (int i = 0; i < NODES; i++) for (int j = 0; j < NODES; j++) link_up[i][j] = i != j;
+        for (int i = 0; i < 3; i++) factory(i, i == 0);
+        const uint8_t far[] = { CFG_REGION, 1, ARISR_EU869, CFG_SF, 1, 9, CFG_POWER, 1, 20 };
+        const uint8_t near[] = { CFG_NET_B, 20, 'N','E','A','R', 9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9, CFG_RADIO_B, 1, 1, CFG_REGION_B, 1, ARISR_EU868 };
+        uint8_t only[sizeof near - 3];
+        memcpy(only, near, sizeof near - 6); only[0] = CFG_NET_A;
+        memcpy(only + 22, (const uint8_t[]){ CFG_RADIO, 1, 1 }, 3);
+        const uint8_t bad[] = { CFG_REGION_B, 1, ARISR_US915 }, wrong[] = { CFG_SF_B, 1, 6 }, none[] = { CFG_SF_B, 0 };
+        provision(0, 0); run(300);
+        m[0].n_out = 0; put(0, AHI_SET_CONFIG, near, sizeof near); CHECK(get(0, AHI_OK));
+        m[0].n_out = 0; put(0, AHI_SET_CONFIG, wrong, 3); CHECK(get(0, AHI_ERROR));
+        put(0, AHI_SET_CONFIG, none, 2); CHECK(get(0, AHI_OK));
+        put(0, AHI_SET_CONFIG, bad, 3);
+        m[0].n_out = 0; put(0, AHI_SAVE, NULL, 0); CHECK(get(0, AHI_ERROR));   /* FSK is not allowed there, in the second radio either */
+        put(0, AHI_SET_CONFIG, near + 25, 3);
+        put(0, AHI_SET_CONFIG, far, sizeof far); put(1, AHI_SET_CONFIG, far, sizeof far); put(2, AHI_SET_CONFIG, only, sizeof only);
+        m[0].n_out = 0; put(0, AHI_SAVE, NULL, 0); CHECK(get(0, AHI_OK));
+        provision(1, 0); m[2].n_out = 0; put(2, AHI_SAVE, NULL, 0); CHECK(get(2, AHI_OK));
+        run(90000);
+        app_t *a = &m[0].app;
+        CHECK(a->running && a->radio[1].present && a->node.cfg.link_b == &a->link_b && a->link_b.own_band);
+        CHECK(!is_fsk(&m[0].chip[0]) && is_fsk(&m[0].chip[1]) && freq_of(&m[0].chip[0]) != freq_of(&m[0].chip[1]));
+        if (!v2_nodes) CHECK(m[0].chip[0].reg[9] == (0x80 | 0x70 | 15) && m[0].chip[0].reg[0x4D] == 0x84);   /* 17 dBm: 20 are for 1 % of the time */
+        const ahi_parser_t *p = ask(0, AHI_GET_CONFIG, NULL, 0);
+        CHECK(p && p->len > 6 && !memcmp(p->buf + p->len - 6, near + 22, 6));
+        for (int to = 1; to < 3; to++) {                                       /* one message to each side, confirmed */
+            uint8_t s[13] = { ARISR_SEND_RELIABLE, (uint8_t)(to - 1), 1 };
+            memcpy(s + 3, m[to].app.mac, 6); memcpy(s + 9, "goto", 4);
+            m[0].n_out = m[to].n_out = 0; put(0, AHI_SEND, s, sizeof s);
+            run(4000);
+            p = get(to, AHI_MESSAGE); CHECK(p && p->len == 23 && p->buf[1] == 1 && !memcmp(p->buf + 19, "goto", 4));
+            p = get(0, AHI_RESULT); CHECK(p && p->buf[2] == 1);
+        }
+        const uint8_t like[] = { CFG_RADIO_B, 0, CFG_REGION_B, 0 };
+        m[0].n_out = 0; put(0, AHI_SET_CONFIG, like, 4); CHECK(get(0, AHI_OK));
+        put(0, AHI_SAVE, NULL, 0); run(1000);
+        CHECK(m[0].app.running && !is_fsk(&m[0].chip[1]) && !m[0].app.link_b.own_band);
+    }
+    v2_nodes = 0;
+}
+
 static void test_no_radio(void)
 {
     memset(m, 0, sizeof m);
@@ -592,7 +638,7 @@ int main(void)
 {
 #define T(f) do { printf("%s\n", #f); fflush(stdout); f(); } while (0)
     T(test_provisioning); T(test_message); T(test_monitor_and_slow_host); T(test_stuck_radio); T(test_reboot_counter);
-    T(test_key_by_radio); T(test_old_config); T(test_fsk); T(test_sx1262); T(test_two_radios); T(test_no_radio); T(test_store_power_loss); T(test_host_fuzz);
+    T(test_key_by_radio); T(test_old_config); T(test_fsk); T(test_sx1262); T(test_two_radios); T(test_two_profiles); T(test_no_radio); T(test_store_power_loss); T(test_host_fuzz);
     printf("all firmware-core tests passed\n");
     return 0;
 }

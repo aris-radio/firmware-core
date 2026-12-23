@@ -144,6 +144,23 @@ static void defaults(app_config_t *c)              /* no network and no key: the
     c->hello_s = 60;
 }
 
+/* What each radio uses: the second one, its own settings or those of the first */
+typedef struct { const arisr_region_t *region; uint8_t sf; bool fsk; } profile_t;
+static profile_t profile(const app_config_t *c, int radio)
+{
+    profile_t p = { arisr_region(c->region), c->sf, c->radio == 1 };
+    if (radio && c->region_b) p.region = arisr_region((uint8_t)(c->region_b - 1));
+    if (radio && c->sf_b) p.sf = c->sf_b;
+    if (radio && c->radio_b) p.fsk = c->radio_b == 2;
+    return p;
+}
+
+static bool allowed(const profile_t *p)
+{
+    if (p->fsk) return p->region->bw_hz <= 250000;             /* FCC: 500 kHz or hopping */
+    return !p->region->dwell_ms || arisr_airtime_us(p->sf, p->region->bw_hz, p->region->cr, 255) <= p->region->dwell_ms * 1000u;
+}
+
 static ARISR_ERR set_item(app_config_t *c, uint8_t id, const uint8_t *v, uint8_t n)
 {
     static const uint8_t size[] = { [CFG_ROLE] = 1, [CFG_RELAY] = 1, [CFG_LEGACY] = 1, [CFG_REGION] = 1, [CFG_SF] = 1, [CFG_POWER] = 1,
@@ -173,6 +190,14 @@ static ARISR_ERR set_item(app_config_t *c, uint8_t id, const uint8_t *v, uint8_t
         c->radio = v[0];
         return kARISR_OK;
     }
+    if (id == CFG_RADIO_B || id == CFG_REGION_B || id == CFG_SF_B) {
+        uint8_t *to = id == CFG_RADIO_B ? &c->radio_b : id == CFG_REGION_B ? &c->region_b : &c->sf_b;
+        if (n == 0) { *to = 0; return kARISR_OK; }
+        if (n != 1 || (id == CFG_RADIO_B && v[0] > 1) || (id == CFG_REGION_B && !arisr_region(v[0])) || (id == CFG_SF_B && (v[0] < 7 || v[0] > 12)))
+            return kARISR_ERR_INVALID_ARGUMENT;
+        *to = (uint8_t)(id == CFG_SF_B ? v[0] : v[0] + 1);
+        return kARISR_OK;
+    }
     if (id == 0 || id > CFG_FREQ_B || n != size[id]) return kARISR_ERR_INVALID_ARGUMENT;
     switch (id) {
     case CFG_ROLE:   if (v[0] > ARISR_ROLE_COURIER) return kARISR_ERR_ROLE; c->role = v[0]; break;
@@ -195,7 +220,7 @@ static ARISR_ERR set_item(app_config_t *c, uint8_t id, const uint8_t *v, uint8_t
 static void get_config(app_t *a)
 {
     const app_config_t *c = &a->edit;
-    uint8_t b[80], *p = b;
+    uint8_t b[96], *p = b;
 #define ITEM(id, n) (*p++ = (id), *p++ = (n))
     ITEM(CFG_ROLE, 1); *p++ = c->role;
     ITEM(CFG_RELAY, 1); *p++ = c->relay;
@@ -209,6 +234,9 @@ static void get_config(app_t *a)
     for (int i = 0; i < c->n_nets; i++) { ITEM(CFG_NET_A + i, 4); memcpy(p, c->net_id[i], 4); p += 4; }   /* never the key */
     ITEM(CFG_ADMIN, 1); *p++ = c->has_admin;
     ITEM(CFG_RADIO, 1); *p++ = c->radio;
+    if (c->radio_b) { ITEM(CFG_RADIO_B, 1); *p++ = (uint8_t)(c->radio_b - 1); }
+    if (c->region_b) { ITEM(CFG_REGION_B, 1); *p++ = (uint8_t)(c->region_b - 1); }
+    if (c->sf_b) { ITEM(CFG_SF_B, 1); *p++ = c->sf_b; }
 #undef ITEM
     report(a, AHI_GET_CONFIG | 0x80, b, (size_t)(p - b));
 }
@@ -216,11 +244,12 @@ static void get_config(app_t *a)
 static bool start_radio(app_t *a)
 {
     const app_config_t *c = &a->cfg;
-    const arisr_region_t *g = arisr_region(c->region);
+    const profile_t of[2] = { profile(c, 0), profile(c, 1) };
+    const arisr_region_t *g = of[0].region, *g2 = of[1].region;
     arisr_node_cfg_t n = { .role = (arisr_role_t)c->role, .relay = c->relay, .accept_legacy = c->legacy, .n_nets = c->n_nets,
                            .lat_e7 = c->lat_e7, .lon_e7 = c->lon_e7, .hello_ms = c->hello_s * 1000u, .sf = c->sf };
     uint32_t counter = 0;
-    if (!g || !c->n_nets) return false;
+    if (!g || !g2 || !c->n_nets) return false;
     n.bw_hz = g->bw_hz;
     n.cr = g->cr;
     n.duty_permille = g->duty_permille;
@@ -232,10 +261,13 @@ static bool start_radio(app_t *a)
         n.nets[i].is_public = c->net_public[i];
     }
     for (int i = 0; i < a->b->n_radios && i < 2; i++) {
-        radio_cfg_t r = { c->freq[i] ? c->freq[i] : g->freq_hz, g->bw_hz, c->sf, g->cr, c->power < g->eirp_dbm ? c->power : g->eirp_dbm, ARISR_SYNC_WORD, c->radio == 1 };
+        const arisr_region_t *q = of[i].region;
+        radio_cfg_t r = { c->freq[i] ? c->freq[i] : q->freq_hz, q->bw_hz, of[i].sf, q->cr, c->power < q->eirp_dbm ? c->power : q->eirp_dbm, ARISR_SYNC_WORD, q->duty_permille > 10, of[i].fsk };
         radio_init(&a->radio[i], &a->b->bus, a->ctx, i, &r);
     }
     if (!a->radio[0].present) return false;
+    a->link_b = (arisr_link_t){ of[1].sf, g2->cr, g2->bw_hz, g2->duty_permille, of[1].fsk ? &arisr_phy_fsk50 : NULL, g2 != g };
+    if (a->radio[1].present && c->n_nets > 1) n.link_b = &a->link_b;
     store_get(&a->store, TAG_COUNTER, &counter, sizeof counter);
     if (arisr_node_init(&a->node, &n, &node_ops, a, counter, a->b->millis(a->ctx)) != kARISR_OK) return false;
     if (c->next_net) arisr_node_next_key(&a->node, (uint8_t)(c->next_net - 1), c->next_key);
@@ -408,9 +440,8 @@ static void command(app_t *a)
     }
     case AHI_SAVE:
         if (a->edit.role == ARISR_ROLE_COURIER && a->edit.n_nets < 2) { error(a, cmd, kARISR_ERR_ROLE); return; }
-        if (a->edit.radio && arisr_region(a->edit.region)->bw_hz > 250000) { error(a, cmd, kARISR_ERR_INVALID_ARGUMENT); return; }   /* FCC: 500 kHz or hopping */
-        const arisr_region_t *g = arisr_region(a->edit.region);
-        if (!a->edit.radio && g->dwell_ms && arisr_airtime_us(a->edit.sf, g->bw_hz, g->cr, 255) > g->dwell_ms * 1000u) { error(a, cmd, kARISR_ERR_INVALID_ARGUMENT); return; }
+        const profile_t pa = profile(&a->edit, 0), pb = profile(&a->edit, 1);
+        if (!allowed(&pa) || !allowed(&pb)) { error(a, cmd, kARISR_ERR_INVALID_ARGUMENT); return; }
         h = store_get(&a->store, TAG_COUNTER, &now_counter, sizeof now_counter);
         if ((h < 0 || now_counter < a->counter_floor) && !store_put(&a->store, TAG_COUNTER, &a->counter_floor, 4)) { error(a, cmd, kARISR_ERR_NO_RESOURCES); return; }
         if (!store_put(&a->store, TAG_CONFIG, &a->edit, sizeof a->edit)) { error(a, cmd, kARISR_ERR_NO_RESOURCES); return; }

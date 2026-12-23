@@ -117,4 +117,16 @@ m = next(x for x in a.messages(10) if x.type == data.MEASURES)
 assert m.data == body and m.authenticated
 print("ok   FSK:", size, "bytes one way, and back:", data.text(m.data))
 print("    ", a.stats())
+
+# Orders from afar: LoRa again, in the channel of 500 mW. This board has one radio: what is kept for a second one does not disturb
+for m in (a, b):
+    m.configure(radio="lora", region="EU869", sf=9, power=20, radio_b="fsk50", region_b="EU868")
+    until("restarts in 869.525 MHz", lambda: m.info().state == "running" and m.info().freq_hz == 869525000 and m.info().sf == 9)
+assert a.second_radio() == {"radio_b": "fsk50", "region_b": "EU868"}
+until("they find each other in EU869", lambda: any(p.mac == ib.mac and p.reachable for p in a.peers()))
+list(b.events(0))
+a.send(data.pack(switch=[1]), type=data.COMMANDS)
+m = next(x for x in b.messages(20) if x.type == data.COMMANDS)
+assert m.authenticated and data.text(m.data) == data.text(data.pack(switch=[1]))
+print("ok   order to everybody in EU869:", data.text(m.data))
 print("emulation test passed")

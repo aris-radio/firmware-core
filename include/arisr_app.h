@@ -46,7 +46,8 @@ typedef struct {                                               /* stored as is: 
     uint8_t  next_net, has_admin;                              /* next_net: 1 + network that has a next key, 0 = none */
     uint8_t  next_key[16], admin_key[16];
     uint32_t serial[2];                                        /* of the last order obeyed */
-    uint8_t  radio, reserved2[3];                              /* 0 = LoRa, 1 = FSK at 50 kbit/s */
+    uint8_t  radio;                                            /* 0 = LoRa, 1 = FSK at 50 kbit/s */
+    uint8_t  radio_b, region_b, sf_b;                          /* of the second radio: 0 = like the first, or 1 + value; SF as it is */
 } app_config_t;
 #define APP_CONFIG_V1 offsetof(app_config_t, next_net)         /* size stored by the firmware 2.0 */
 
@@ -56,6 +57,7 @@ typedef struct {
     app_config_t cfg, edit;                                    /* running, and being edited by the host */
     store_t  store;
     radio_t radio[2];
+    arisr_link_t link_b;                                       /* how the second radio talks, if there is one */
     arisr_node_t node;
     ahi_parser_t in;
     radio_packet_t pkt;

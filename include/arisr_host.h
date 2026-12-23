@@ -49,7 +49,10 @@ enum {
 enum { CFG_ROLE = 1, CFG_RELAY, CFG_LEGACY, CFG_REGION, CFG_SF, CFG_POWER, CFG_HELLO_S, CFG_POSITION, CFG_MAC,
        CFG_NET_A, CFG_NET_B,          /* id(4) [key(16)]; without key = public; length 0 = remove */
        CFG_FREQ_A, CFG_FREQ_B,        /* Hz(4), 0 = the one of the region */
-       CFG_COUNTER, CFG_ADMIN, CFG_RADIO };                 /* CFG_RADIO: 0 = LoRa, 1 = FSK at 50 kbit/s (not in US915 and AU915).
+       CFG_COUNTER, CFG_ADMIN, CFG_RADIO,
+       CFG_RADIO_B, CFG_REGION_B, CFG_SF_B };
+    /* RADIO_B, REGION_B, SF_B: as RADIO, REGION and SF, for the second radio, which carries network B. Length 0 = like the first.
+                                         CFG_RADIO: 0 = LoRa, 1 = FSK at 50 kbit/s (not in US915 and AU915).
                                          CFG_ADMIN: key(16) to obey orders by radio, length 0 = none; read back as 0 or 1.
                                          CFG_COUNTER: minimum frame counter(4), write only. The host sends 4 x the seconds since
                                          2026-01-01: even if the flash was wiped no counter is used twice with a key */
