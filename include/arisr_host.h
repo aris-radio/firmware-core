@@ -43,7 +43,7 @@ enum {
 enum { CFG_ROLE = 1, CFG_RELAY, CFG_LEGACY, CFG_REGION, CFG_SF, CFG_POWER, CFG_HELLO_S, CFG_POSITION, CFG_MAC,
        CFG_NET_A, CFG_NET_B,          /* id(4) [key(16)]; without key = public; length 0 = remove */
        CFG_FREQ_A, CFG_FREQ_B,        /* Hz(4), 0 = the one of the region */
-       CFG_COUNTER };                 /* minimum frame counter(4), write only. The host sends the seconds since
+       CFG_COUNTER };                 /* minimum frame counter(4), write only. The host sends 4 x the seconds since
                                          2026-01-01: even if the flash was wiped no counter is used twice with a key */
 
 typedef struct { uint8_t state, type; uint16_t len, at; uint8_t head[3], crc[2]; bool too_long; uint8_t buf[AHI_MAX]; } ahi_parser_t;

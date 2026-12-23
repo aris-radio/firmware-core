@@ -62,6 +62,6 @@ longest message(2) firmware version (text).
 
 A key must never see the same frame counter twice. The module reserves counters in flash before using them, so power
 cuts are safe. If the flash is wiped **and the same key is loaded again**, only the host can prevent the reuse: the
-drivers send `CFG_COUNTER` = seconds since 2026-01-01, always ahead of what the module can have used.
+drivers send `CFG_COUNTER` = 4 × seconds since 2026-01-01, ahead of what a network can have used.
 
 GPL-2.0-or-later.

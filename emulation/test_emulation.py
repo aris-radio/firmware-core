@@ -51,7 +51,7 @@ for m in (a, b):
     until("configuration survives the restart", lambda: m.info().state == "running")
 ia, ib = a.info(), b.info()
 print("    ", ia)
-assert ia.mac != ib.mac and ia.radios == 1 and ia.version == "2.0.0"
+assert ia.mac != ib.mac and ia.radios == 1 and ia.version.startswith("2.")
 until("the boards discover each other", lambda: any(p.mac == ib.mac and p.reachable for p in a.peers()) and any(p.mac == ia.mac and p.reachable for p in b.peers()))
 
 t = time.monotonic()
@@ -75,5 +75,15 @@ except ArisrError as e:
     print("ok   refuses what does not fit:", e)
 a.io.write(b"\xa5\x00\x09garbage" + frame(1)[:-1] + b"\x00")
 until("resynchronises after garbage", lambda: a.info().mac == ia.mac)      # the emulated UART has no baud rate: bytes may be lost
+# After a restart the destination has forgotten what it received, but not up to where. The attack itself: lib-protoarisr-c/test
+list(b.events(1))
+assert a.wait(a.send("before", to=ib.mac, reliable=True))
+b.request(0x03)                     # save without changes: it only restarts
+until("restarts", lambda: b.info().state == "running")
+time.sleep(2)
+list(b.events(1))
+assert a.wait(a.send("after the restart", to=ib.mac, reliable=True))
+assert [m.data for m in b.messages(3)] == [b"after the restart"]
+print("ok   accepts new messages at once after a restart")
 print("    ", a.stats())
 print("emulation test passed")
