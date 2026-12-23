@@ -1,3 +1,5 @@
+<p align="center"><a href="https://github.com/aris-radio"><img src="https://raw.githubusercontent.com/aris-radio/.github/main/brand/banner.svg" alt="ARIS Radio. One open language for every device." width="100%"></a></p>
+
 # firmware-core
 
 Everything in an ARISR module that does not depend on the microcontroller. `firmware-stm32f1xx` and
@@ -5,7 +7,7 @@ Everything in an ARISR module that does not depend on the microcontroller. `firm
 
 | File | Purpose |
 |---|---|
-| `source/sx127x.c` | SX1276/77/78/79 driver: LoRa mode, sync word `0xA5`, CAD, Semtech errata 2.1 and 2.3 |
+| `source/sx127x.c` | SX1276/77/78/79 driver: LoRa (sync word `0xA5`, CAD, Semtech errata 2.1 and 2.3) and FSK at 50 kbit/s |
 | `source/arisr_app.c` | Module application: radios, protocol, commands of the host, LEDs, recovery of a hung radio |
 | `source/arisr_host.c` | Framing of the host interface, the same over USB serial and SPI |
 | `source/arisr_store.c` | Configuration and frame counter in two flash pages; survives a power cut at any byte |
@@ -21,7 +23,7 @@ make test                                             # register-level SX1276 mo
 emulation/run.sh f411 ../firmware-stm32f4xx/bin/*.elf # end to end, needs Renode and lib-arisr-c
 ```
 
-What they cover: provisioning, reliable delivery with a corrupted chunk, fragmentation, reboot without reusing a
+What they cover: provisioning, reliable delivery with a corrupted chunk, fragmentation, LoRa and FSK, reboot without reusing a
 counter, a hung radio, a host that stops reading, two radios, loss of power after every byte written to flash, and
 300 000 steps of random host input.
 
@@ -63,6 +65,9 @@ longest message(2) firmware version (text).
 A key must never see the same frame counter twice. The module reserves counters in flash before using them, so power
 cuts are safe. If the flash is wiped **and the same key is loaded again**, only the host can prevent the reuse: the
 drivers send `CFG_COUNTER` = 4 × seconds since 2026-01-01, ahead of what a network can have used.
+
+With `CFG_RADIO` = 1 the module leaves LoRa and uses FSK; `AHI_INFO` then says sf = 0. It is refused in US915 and AU915, whose rules
+ask for 500 kHz or frequency hopping.
 
 With `CFG_ADMIN` a module obeys orders by radio: `AHI_SET_KEY` gives it the next key of the network and `AHI_USE_KEY` starts
 the change ([protocol, 4.2](https://github.com/aris-radio/documentation/blob/main/PROTOCOL.md#42-change-of-key)).

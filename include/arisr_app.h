@@ -46,6 +46,7 @@ typedef struct {                                               /* stored as is: 
     uint8_t  next_net, has_admin;                              /* next_net: 1 + network that has a next key, 0 = none */
     uint8_t  next_key[16], admin_key[16];
     uint32_t serial[2];                                        /* of the last order obeyed */
+    uint8_t  radio, reserved2[3];                              /* 0 = LoRa, 1 = FSK at 50 kbit/s */
 } app_config_t;
 #define APP_CONFIG_V1 offsetof(app_config_t, next_net)         /* size stored by the firmware 2.0 */
 

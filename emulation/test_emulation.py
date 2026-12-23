@@ -7,7 +7,7 @@ import sys
 import time
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "../../lib-arisr-c/python"))
-from arisr import ArisrError, Module, frame  # noqa: E402
+from arisr import ArisrError, Module, data, frame  # noqa: E402
 from arisr.survey import summary, survey  # noqa: E402
 
 KEY = bytes(range(16))
@@ -104,5 +104,17 @@ for restart in (False, True):
     assert a.wait(a.send("new key", to=ib.mac, reliable=True))
     assert [m.data for m in b.messages(3)] == [b"new key"]
 print("ok   the network changes its key by radio")
+
+# The same boards without LoRa: FSK at 50 kbit/s, and a message that any maker understands
+for m in (a, b):
+    m.configure(radio="fsk50")
+    until("restarts with FSK", lambda: m.info().state == "running" and m.info().sf == 0)
+until("they find each other with FSK", lambda: all(any(p.mac == o and p.reachable for p in m.peers()) for m, o in ((a, ib.mac), (b, ia.mac))))
+assert a.wait(a.send(big, to=ib.mac, reliable=True), 60) and next(b.messages(10)).data == big
+body = data.pack(temperature=21.5, battery=80, switch=[1, 0])
+assert b.wait(b.send(body, to=ia.mac, reliable=True, type=data.MEASURES))
+m = next(x for x in a.messages(10) if x.type == data.MEASURES)
+assert m.data == body and m.authenticated
+print("ok   FSK:", size, "bytes one way, and back:", data.text(m.data))
 print("    ", a.stats())
 print("emulation test passed")

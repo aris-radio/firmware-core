@@ -14,7 +14,8 @@
 enum { NODES = 3, PAGE = 1024, RING = 6000 };
 
 /* ---- SX1276 ---- */
-typedef struct { uint8_t reg[128], fifo[256]; int addr; bool write, sel, stuck, absent; uint32_t tx_end, cad_end; int resets; } chip_t;
+typedef struct { uint8_t reg[128], fifo[256]; int addr; bool write, sel, stuck, absent; uint32_t tx_end, cad_end; int resets;
+                 uint8_t f[128], q[64], air[300]; int nq, sent, got, bits; bool sync; } chip_t;      /* FSK: its registers and its FIFO */
 typedef struct {
     chip_t chip[2];
     uint8_t flash[2][PAGE];
@@ -41,9 +42,33 @@ static bool on_air(int node, int r)         /* does another node transmit on my 
     return false;
 }
 
+/* FSK: a byte every 160 us, a FIFO of 64 that runs empty or over if nobody attends to it */
+static bool is_fsk(const chip_t *c) { return !(c->reg[1] & 0x80); }
+static uint8_t f_flags(const chip_t *c)
+{
+    return (uint8_t)((c->nq == 0 ? 0x40 : 0) | (c->nq > (c->f[0x35] & 63) ? 0x20 : 0) | (c->f[0x3F] & 0x1E));
+}
+static void fsk_write(chip_t *c, uint8_t a, uint8_t v)
+{
+    if (a == 0) { CHECK((c->reg[1] & 7) != 0); if (c->nq < 64) c->q[c->nq++] = v; else c->f[0x3F] |= 0x10; return; }
+    if (a == 0x3F) { if (v & 0x10) { c->nq = 0; c->f[0x3F] = 0; } return; }
+    CHECK((c->reg[1] & 7) <= 1);
+    c->f[a] = v;
+}
+static uint8_t fsk_read(chip_t *c, uint8_t a)
+{
+    if (a == 0) { uint8_t v = c->q[0]; CHECK(c->nq > 0); memmove(c->q, c->q + 1, 63); c->nq--; return v; }
+    return a == 0x3E ? (uint8_t)(c->sync ? 3 : 0) : a == 0x3F ? f_flags(c) : a == 0x11 ? (c->sync ? 160 : 240) : c->f[a];     /* -80 or -120 dBm */
+}
+
 static void chip_write(mcu_t *u, int r, uint8_t a, uint8_t v)
 {
     chip_t *c = &u->chip[r];
+    if (is_fsk(c) && a == 1 && !(v & 0x80)) {
+        c->reg[1] = v; c->f[0x3F] &= 0x10; c->sent = c->got = 0; c->bits = -9 * 160; c->sync = false;   /* preamble and sync first */
+        return;
+    }
+    if (is_fsk(c) && a != 1 && !(a >= 6 && a <= 0x0C) && a != 0x42 && a != 0x40 && a != 0x4D) { fsk_write(c, a, v); return; }
     if (a == 0) { CHECK((c->reg[1] & 7) != 0); c->fifo[c->reg[0x0D]++] = v; return; }
     if (a == 0x12) { c->reg[a] &= (uint8_t)~v; return; }                       /* write one to clear */
     if (a == 0x42) return;                                                     /* read only */
@@ -75,14 +100,39 @@ static uint8_t s_xfer(void *x, uint8_t v)
     if (c->addr < 0) { c->addr = v & 0x7F; c->write = v & 0x80; return 0; }
     uint8_t a = (uint8_t)c->addr, o = 0;
     if (c->write) chip_write(u, r, a, v);
+    else if (is_fsk(c) && a != 1 && !(a >= 6 && a <= 0x0C) && a != 0x42) o = fsk_read(c, a);
     else o = a ? c->reg[a] : c->fifo[c->reg[0x0D]++];
     if (a) c->addr = (c->addr + 1) & 0x7F;
     return o;
 }
 static void s_reset(void *x, int r, bool on) { mcu_t *u = x; if (on) chip_reset(&u->chip[r]); }
 
+static void fsk_step(int i, int k)              /* 1 ms of a transmitter and of everybody who hears it */
+{
+    chip_t *c = &m[i].chip[k];
+    if (!is_fsk(c) || (c->reg[1] & 7) != 3 || (c->f[0x3F] & 8) || c->stuck) return;
+    bool hear[NODES][2];
+    for (int j = 0; j < NODES; j++) for (int q = 0; q < 2; q++) {
+        chip_t *d = &m[j].chip[q];
+        hear[j][q] = j != i && link_up[i][j] && !d->absent && is_fsk(d) && (d->reg[1] & 7) == 5 && freq_of(d) == freq_of(c) && !memcmp(d->f + 0x28, c->f + 0x28, 4);
+        if (hear[j][q] && c->sent == 0 && !d->sync) { d->sync = true; d->got = 0; d->bits = c->nq ? c->q[0] + 1 : 0; }
+        hear[j][q] = hear[j][q] && d->sync && !(d->f[0x3F] & 4);
+    }
+    for (c->bits += 1000; c->bits >= 160; c->bits -= 160) {
+        if (!c->nq) { c->f[0x3F] |= 8; return; }                               /* sent, or cut because nobody fed it */
+        uint8_t v = c->q[0];
+        memmove(c->q, c->q + 1, 63); c->nq--; c->sent++;
+        for (int j = 0; j < NODES; j++) for (int q = 0; q < 2; q++) if (hear[j][q]) {
+            chip_t *d = &m[j].chip[q];
+            if (d->nq < 64) d->q[d->nq++] = v; else d->f[0x3F] |= 0x10;
+            if (++d->got == d->bits) { d->f[0x3F] |= corrupt_next ? 4 : 6; corrupt_next = false; }
+        }
+    }
+}
+
 static void chips_step(void)
 {
+    for (int i = 0; i < NODES; i++) for (int k = 0; k < 2; k++) fsk_step(i, k);
     for (int i = 0; i < NODES; i++) for (int k = 0; k < 2; k++) {
         chip_t *c = &m[i].chip[k];
         if (c->tx_end && now >= c->tx_end) {
@@ -107,6 +157,7 @@ static void s_delay(void *x, uint32_t ms) { (void)x; while (ms--) { now++; chips
 static bool s_dio0(void *x, int r)
 {
     chip_t *c = &((mcu_t *)x)->chip[r];
+    if (is_fsk(c)) return (c->f[0x3F] & ((c->reg[1] & 7) == 3 ? 8 : 4)) != 0;
     return c->reg[0x40] >> 6 ? (c->reg[0x12] & 0x08) != 0 : (c->reg[0x12] & 0x40) != 0;
 }
 
@@ -308,7 +359,7 @@ static void test_key_by_radio(void)
     memset(adm + 2, 7, 16); memset(k9, 9, 16); memcpy(s + 3, m[1].app.mac, 6);
     CHECK(!give_key(0, m[1].app.mac, 7, 1, 9));                                /* it has no administration key: it does not obey */
     put(1, AHI_SET_CONFIG, adm, sizeof adm); put(1, AHI_SAVE, NULL, 0); run(15000);
-    const ahi_parser_t *p = ask(1, AHI_GET_CONFIG, NULL, 0); CHECK(p && p->buf[p->len - 3] == CFG_ADMIN && p->buf[p->len - 1] == 1);
+    const ahi_parser_t *p = ask(1, AHI_GET_CONFIG, NULL, 0); CHECK(p && p->buf[p->len - 6] == CFG_ADMIN && p->buf[p->len - 4] == 1);
     CHECK(!give_key(0, m[1].app.mac, 8, 2, 9) && !m[1].app.node.alt_for);      /* another administration key */
     CHECK(give_key(0, m[1].app.mac, 7, 5, 8) && m[1].app.cfg.next_net == 1);
     CHECK(!give_key(0, m[1].app.mac, 7, 5, 9) && !give_key(0, m[1].app.mac, 7, 4, 9) && m[1].app.cfg.next_key[0] == 8);    /* old orders */
@@ -327,6 +378,33 @@ static void test_key_by_radio(void)
     m[1].n_out = 0; put(0, AHI_SEND, s, sizeof s); run(4000); CHECK(get(1, AHI_MESSAGE));
     s[0] = 1 | ARISR_SEND_ADMIN;                                               /* a host cannot send orders of its own */
     m[1].n_out = 0; put(0, AHI_SEND, s, sizeof s); run(4000); CHECK(get(1, AHI_MESSAGE));
+}
+
+static void test_fsk(void)                                                     /* the same module without LoRa */
+{
+    pair();
+    const uint8_t fsk[] = { CFG_RADIO, 1, 1 }, us[] = { CFG_REGION, 1, ARISR_US915 }, eu[] = { CFG_REGION, 1, ARISR_EU868 };
+    put(0, AHI_SET_CONFIG, us, 3); put(0, AHI_SET_CONFIG, fsk, 3);
+    m[0].n_out = 0; put(0, AHI_SAVE, NULL, 0); CHECK(get(0, AHI_ERROR));       /* not allowed there */
+    put(0, AHI_SET_CONFIG, eu, 3);
+    put(1, AHI_SET_CONFIG, fsk, 3);
+    for (int i = 0; i < 2; i++) { m[i].n_out = 0; put(i, AHI_SAVE, NULL, 0); CHECK(get(i, AHI_OK)); }
+    run(20000);
+    CHECK(m[0].app.running && is_fsk(&m[0].chip[0]) && is_fsk(&m[1].chip[0]));
+    uint8_t s[609] = { ARISR_SEND_RELIABLE | ARISR_SEND_TYPED, 0, 1 };
+    memcpy(s + 3, m[1].app.mac, 6);
+    s[9] = 0; s[10] = 1;
+    for (int i = 11; i < 609; i++) s[i] = (uint8_t)(i * 3);
+    for (int round = 0; round < 2; round++) {
+        corrupt_next = round;
+        m[1].n_out = m[0].n_out = 0; put(0, AHI_SEND, s, sizeof s);
+        run(3000);
+        const ahi_parser_t *p = get(1, AHI_TYPED);
+        CHECK(p && p->len == 21 + 598 && p->buf[1] == 1 && p->buf[19] == 0 && p->buf[20] == 1 && !memcmp(p->buf + 21, s + 11, 598));
+        p = get(0, AHI_RESULT); CHECK(p && p->buf[2] == 1);
+    }
+    CHECK(!corrupt_next);
+    const ahi_parser_t *p = ask(0, AHI_PEERS, NULL, 0); CHECK(p && p->len == 29 && (int8_t)p->buf[4] == 36 && (int16_t)(p->buf[5] << 8 | p->buf[6]) == -80);
 }
 
 static void test_old_config(void)                                              /* stored by the firmware 2.0 */
@@ -399,7 +477,7 @@ int main(void)
 {
 #define T(f) do { printf("%s\n", #f); fflush(stdout); f(); } while (0)
     T(test_provisioning); T(test_message); T(test_monitor_and_slow_host); T(test_stuck_radio); T(test_reboot_counter);
-    T(test_key_by_radio); T(test_old_config); T(test_two_radios); T(test_no_radio); T(test_store_power_loss); T(test_host_fuzz);
+    T(test_key_by_radio); T(test_old_config); T(test_fsk); T(test_two_radios); T(test_no_radio); T(test_store_power_loss); T(test_host_fuzz);
     printf("all firmware-core tests passed\n");
     return 0;
 }

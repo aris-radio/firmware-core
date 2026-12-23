@@ -100,12 +100,13 @@ static void on_message(void *ctx, const arisr_msg_t *m)
         a->admin_net = m->net;
         return;
     }
-    uint8_t h[19] = { m->net, m->authenticated, m->hops };
+    uint8_t h[21] = { m->net, m->authenticated, m->hops }, n = m->typed ? 21 : 19;
     memcpy(h + 3, m->origin_net, 4);
     memcpy(h + 7, m->origin, 6);
     memcpy(h + 13, m->dest, 6);
-    out_t o = begin(a, AHI_MESSAGE, sizeof h + m->len);
-    raw(&o, h, sizeof h);
+    be(h + 19, m->type, 2);
+    out_t o = begin(a, m->typed ? AHI_TYPED : AHI_MESSAGE, (size_t)n + m->len);
+    raw(&o, h, n);
     raw(&o, m->data, m->len);
     end(&o);
 }
@@ -167,6 +168,11 @@ static ARISR_ERR set_item(app_config_t *c, uint8_t id, const uint8_t *v, uint8_t
         c->serial[0] = c->serial[1] = 0;
         return kARISR_OK;
     }
+    if (id == CFG_RADIO) {
+        if (n != 1 || v[0] > 1) return kARISR_ERR_INVALID_ARGUMENT;
+        c->radio = v[0];
+        return kARISR_OK;
+    }
     if (id == 0 || id > CFG_FREQ_B || n != size[id]) return kARISR_ERR_INVALID_ARGUMENT;
     switch (id) {
     case CFG_ROLE:   if (v[0] > ARISR_ROLE_COURIER) return kARISR_ERR_ROLE; c->role = v[0]; break;
@@ -202,6 +208,7 @@ static void get_config(app_t *a)
     for (int i = 0; i < 2; i++) { ITEM(CFG_FREQ_A + i, 4); p = be(p, c->freq[i], 4); }
     for (int i = 0; i < c->n_nets; i++) { ITEM(CFG_NET_A + i, 4); memcpy(p, c->net_id[i], 4); p += 4; }   /* never the key */
     ITEM(CFG_ADMIN, 1); *p++ = c->has_admin;
+    ITEM(CFG_RADIO, 1); *p++ = c->radio;
 #undef ITEM
     report(a, AHI_GET_CONFIG | 0x80, b, (size_t)(p - b));
 }
@@ -217,6 +224,7 @@ static bool start_radio(app_t *a)
     n.bw_hz = g->bw_hz;
     n.cr = g->cr;
     n.duty_permille = g->duty_permille;
+    if (c->radio) n.phy = &arisr_phy_fsk50;
     memcpy(n.mac, a->mac, 6);
     for (int i = 0; i < c->n_nets; i++) {
         memcpy(n.nets[i].id, c->net_id[i], 4);
@@ -224,7 +232,7 @@ static bool start_radio(app_t *a)
         n.nets[i].is_public = c->net_public[i];
     }
     for (int i = 0; i < a->b->n_radios && i < 2; i++) {
-        sx127x_cfg_t r = { c->freq[i] ? c->freq[i] : g->freq_hz, g->bw_hz, c->sf, g->cr, c->power < g->eirp_dbm ? c->power : g->eirp_dbm, ARISR_SYNC_WORD };
+        sx127x_cfg_t r = { c->freq[i] ? c->freq[i] : g->freq_hz, g->bw_hz, c->sf, g->cr, c->power < g->eirp_dbm ? c->power : g->eirp_dbm, ARISR_SYNC_WORD, c->radio == 1 };
         sx127x_init(&a->radio[i], &a->b->bus, a->ctx, i, &r);
     }
     if (!a->radio[0].present) return false;
@@ -333,9 +341,9 @@ static void info(app_t *a)
     *p++ = a->cfg.role;
     memcpy(p, a->mac, 6); p += 6;
     *p++ = a->cfg.region;
-    *p++ = a->cfg.sf;
+    *p++ = a->cfg.radio ? 0 : a->cfg.sf;
     p = be(p, a->cfg.freq[0] ? a->cfg.freq[0] : g ? g->freq_hz : 0, 4);
-    p = be(p, g ? g->bw_hz : 0, 4);
+    p = be(p, a->cfg.radio ? 167000 : g ? g->bw_hz : 0, 4);
     *p++ = (uint8_t)(a->radio[0].present | a->radio[1].present << 1);
     p = be(p, ARISR_MAX_MSG, 2);
     memcpy(p, ARISR_FW_VERSION, sizeof ARISR_FW_VERSION - 1);
@@ -400,6 +408,7 @@ static void command(app_t *a)
     }
     case AHI_SAVE:
         if (a->edit.role == ARISR_ROLE_COURIER && a->edit.n_nets < 2) { error(a, cmd, kARISR_ERR_ROLE); return; }
+        if (a->edit.radio && arisr_region(a->edit.region)->bw_hz > 250000) { error(a, cmd, kARISR_ERR_INVALID_ARGUMENT); return; }   /* FCC: 500 kHz or hopping */
         h = store_get(&a->store, TAG_COUNTER, &now_counter, sizeof now_counter);
         if ((h < 0 || now_counter < a->counter_floor) && !store_put(&a->store, TAG_COUNTER, &a->counter_floor, 4)) { error(a, cmd, kARISR_ERR_NO_RESOURCES); return; }
         if (!store_put(&a->store, TAG_CONFIG, &a->edit, sizeof a->edit)) { error(a, cmd, kARISR_ERR_NO_RESOURCES); return; }
@@ -424,7 +433,7 @@ static void command(app_t *a)
         if (n < 3 || n < 3 + 6 * d[2] || !d[2]) break;
         if (!a->running) { error(a, cmd, kARISR_ERR_ROLE); return; }
         h = arisr_node_send(&a->node, d[1], (const uint8_t (*)[6])(d + 3), d[2], d + 3 + 6 * d[2], (uint16_t)(n - 3 - 6 * d[2]),
-                            d[0] & (ARISR_SEND_RELIABLE | ARISR_SEND_URGENT), now);
+                            d[0] & (ARISR_SEND_RELIABLE | ARISR_SEND_URGENT | ARISR_SEND_TYPED), now);
         goto sent;
     case AHI_SEND_COURIER:
         if (n < 11) break;
@@ -511,9 +520,11 @@ bool app_poll(app_t *a)
     if (!a->running) return true;
 
     for (int r = 0; r < 2; r++) {
-        if (!a->radio[r].present || !a->b->dio0(a->ctx, r)) continue;
+        if (!a->radio[r].present || (!a->b->dio0(a->ctx, r) && !sx127x_streaming(&a->radio[r]))) continue;
+        sx127x_event_t what = sx127x_service(&a->radio[r], &a->pkt);
+        if (what == SX_NONE && sx127x_streaming(&a->radio[r])) continue;       /* looked at again within 1 ms */
         idle = false;
-        switch (sx127x_service(&a->radio[r], &a->pkt)) {
+        switch (what) {
         case SX_TX_DONE:
             if (a->tx_radio == r) { a->tx_radio = -1; arisr_node_tx_done(&a->node, now); }
             break;

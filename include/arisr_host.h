@@ -40,6 +40,7 @@ enum {
     AHI_PEER         = 0xC2,  /* net mac(6) reachable(1) metric(1) */
     AHI_CHUNK        = 0xC3,  /* direction(1: 0 rx, 1 tx) radio(1) rssi(2) snr(1) raw */
     AHI_READY        = 0xC4,  /* state(1): sent once after every boot */
+    AHI_TYPED        = 0xC6,  /* as AHI_MESSAGE, with type(2) before the data. To send one, flag 8 and type(2) data */
     AHI_KEY_RESULT   = 0xC5,  /* mac(6) ARISR_ERR(1), 0 = that module has stored the key */
     AHI_OK           = 0xF0,  /* type of the request */
     AHI_ERROR        = 0xF1   /* type of the request, ARISR_ERR(1) */
@@ -48,7 +49,8 @@ enum {
 enum { CFG_ROLE = 1, CFG_RELAY, CFG_LEGACY, CFG_REGION, CFG_SF, CFG_POWER, CFG_HELLO_S, CFG_POSITION, CFG_MAC,
        CFG_NET_A, CFG_NET_B,          /* id(4) [key(16)]; without key = public; length 0 = remove */
        CFG_FREQ_A, CFG_FREQ_B,        /* Hz(4), 0 = the one of the region */
-       CFG_COUNTER, CFG_ADMIN };                 /* CFG_ADMIN: key(16) to obey orders by radio, length 0 = none; read back as 0 or 1.
+       CFG_COUNTER, CFG_ADMIN, CFG_RADIO };                 /* CFG_RADIO: 0 = LoRa, 1 = FSK at 50 kbit/s (not in US915 and AU915).
+                                         CFG_ADMIN: key(16) to obey orders by radio, length 0 = none; read back as 0 or 1.
                                          CFG_COUNTER: minimum frame counter(4), write only. The host sends 4 x the seconds since
                                          2026-01-01: even if the flash was wiped no counter is used twice with a key */
 
