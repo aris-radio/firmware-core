@@ -8,6 +8,8 @@
 
 enum { TAG_CONFIG = 1, TAG_COUNTER = 2 };
 #define TX_TIMEOUT_MS 15000            /* the longest chunk (SF12) takes 9 s */
+#define TROUBLE_MS    60000            /* so long without being able to send or receive anything, and it is reset */
+#define RETRY_MS      30000            /* a module without radio looks for it again */
 
 /* ---- output towards the host ---- */
 
@@ -66,19 +68,37 @@ static void chunk_report(app_t *a, uint8_t dir, int radio, int16_t rssi, int8_t 
     end(&o);
 }
 
+/* A radio that says that it is busy, or refuses a chunk. It is normal once: what counts is that nothing else happens for a long time */
+static void trouble(app_t *a, int r)
+{
+    uint32_t now = a->b->millis(a->ctx);
+    if (!a->care[r].trouble || now - a->care[r].last > TROUBLE_MS / 4) a->care[r].since = now;
+    a->care[r].trouble = true;
+    a->care[r].last = now;
+}
+
 static bool on_send(void *ctx, uint8_t net, const uint8_t *buf, size_t len)
 {
     app_t *a = ctx;
     int r = radio_of(a, net);
-    if (!radio_send(&a->radio[r], buf, len)) return false;
+    if (!radio_send(&a->radio[r], buf, len)) { trouble(a, r); return false; }
     a->tx_radio = (int8_t)r;
-    a->tx_deadline = a->b->millis(a->ctx) + TX_TIMEOUT_MS;
+    a->care[r].trouble = false;
+    a->care[r].sending = true;
+    a->care[r].due = a->b->millis(a->ctx) + TX_TIMEOUT_MS;
     flash_led(a, LED_TX, 60);
     chunk_report(a, 1, r, 0, 0, buf, len);
     return true;
 }
 
-static bool on_busy(void *ctx, uint8_t net) { app_t *a = ctx; return radio_busy(&a->radio[radio_of(a, net)]); }
+static bool on_busy(void *ctx, uint8_t net)
+{
+    app_t *a = ctx;
+    int r = radio_of(a, net);
+    if (!radio_busy(&a->radio[r])) return false;
+    trouble(a, r);
+    return true;
+}
 
 static uint32_t on_random(void *ctx)               /* only for back-off jitter, never for keys or nonces */
 {
@@ -302,6 +322,7 @@ void app_init(app_t *a, const board_t *b, void *ctx)
     a->rng ^= c * 2654435761u;
     if (!a->rng) a->rng = 1;
     a->running = start_radio(a);
+    a->retry_at = b->millis(ctx) + RETRY_MS;
     uint8_t s = state(a);
     for (int l = LINKS - 1; l >= 0; l--) { a->link = l; report(a, AHI_READY, &s, 1); }     /* ends on the UART */
 }
@@ -550,7 +571,15 @@ bool app_poll(app_t *a)
         flash_led(a, LED_STATUS, 50);
         a->blink = now + period[state(a)];
     }
-    if (!a->running) return true;
+    if (!a->running) {
+        if (state(a) != STATE_NO_RADIO || (int32_t)(now - a->retry_at) < 0) return true;
+        a->running = start_radio(a);
+        a->retry_at = a->next_poll = a->b->millis(a->ctx);
+        a->retry_at += RETRY_MS;
+        const uint8_t s = state(a);
+        if (a->running) report(a, AHI_READY, &s, 1);
+        return true;
+    }
 
     for (int r = 0; r < 2; r++) {
         if (!a->radio[r].present || (!a->b->dio0(a->ctx, r) && !radio_streaming(&a->radio[r]))) continue;
@@ -559,9 +588,11 @@ bool app_poll(app_t *a)
         idle = false;
         switch (what) {
         case RADIO_TX_DONE:
+            a->care[r].sending = a->care[r].trouble = false;
             if (a->tx_radio == r) { a->tx_radio = -1; arisr_node_tx_done(&a->node, now); }
             break;
         case RADIO_RX_DONE:
+            a->care[r].trouble = false;
             flash_led(a, LED_RX, 60);
             chunk_report(a, 0, r, a->pkt.rssi, a->pkt.snr, a->pkt.data, a->pkt.len);
             arisr_node_rx(&a->node, a->pkt.data, a->pkt.len, a->pkt.rssi, a->pkt.snr, now);
@@ -570,12 +601,15 @@ bool app_poll(app_t *a)
         }
         a->next_poll = now;
     }
-    if (a->tx_radio >= 0 && (int32_t)(now - a->tx_deadline) >= 0) {    /* the chip hung or was reset by a brown-out */
-        radio_t *r = &a->radio[a->tx_radio];
+    for (int i = 0; i < 2; i++) {                              /* the chip hung or was reset by a brown-out */
+        radio_t *r = &a->radio[i];
+        bool late = a->care[i].sending && (int32_t)(now - a->care[i].due) >= 0;
+        bool deaf = a->care[i].trouble && a->care[i].last - a->care[i].since >= TROUBLE_MS;
+        if (!r->present || (!late && !deaf)) continue;
         const radio_cfg_t c = r->cfg;
-        a->tx_radio = -1;
-        if (!radio_init(r, &a->b->bus, a->ctx, r->index, &c)) { a->b->reboot(a->ctx); return true; }
-        arisr_node_tx_done(&a->node, now);
+        memset(&a->care[i], 0, sizeof a->care[i]);
+        if (!radio_init(r, &a->b->bus, a->ctx, i, &c)) { a->b->reboot(a->ctx); return true; }
+        if (a->tx_radio == i) { a->tx_radio = -1; arisr_node_tx_done(&a->node, now); }
         a->next_poll = now;
     }
     if ((int32_t)(now - a->next_poll) >= 0) a->next_poll = now + arisr_node_poll(&a->node, now);

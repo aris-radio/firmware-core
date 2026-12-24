@@ -428,6 +428,47 @@ static void test_stuck_radio(void)
     m[1].n_out = 0; put(0, AHI_SEND, s, sizeof s); run(3000); CHECK(get(1, AHI_MESSAGE));
 }
 
+static bool wedged;                                 /* BUSY of radio 0 of node 0 stays high until it is reset */
+static bool w_busy(void *x, int r) { return (wedged && x == &m[0] && !r) || s_busy(x, r); }
+static void w_reset(void *x, int r, bool on) { if (x == &m[0] && !r && on) wedged = false; s_reset(x, r, on); }
+
+static void test_radio_comes_back(void)
+{
+    static const uint8_t all[] = { 0, 0, 1, 0xFF,0xFF,0xFF,0xFF,0xFF,0xFF, 'h', 'i' }, b_all[] = { 0, 1, 1, 0xFF,0xFF,0xFF,0xFF,0xFF,0xFF, 'h', 'i' };
+
+    pair();                                         /* it transmits for ever, while the other radio has a lot to say */
+    factory(0, true); provision(0, 1); run(20000);
+    int before = m[0].chip[0].resets;
+    m[0].chip[0].stuck = true;
+    put(0, AHI_SEND, all, sizeof all); run(3000);
+    m[0].chip[0].stuck = false;
+    CHECK(m[0].app.radio[0].transmitting);
+    for (int k = 0; k < 6; k++) { put(0, AHI_SEND, b_all, sizeof b_all); run(5000); }
+    CHECK(m[0].chip[0].resets > before && !m[0].app.radio[0].transmitting && !m[0].rebooted);
+
+    pair();                                         /* its SPI is mute, so that no transmission ever begins */
+    before = m[0].chip[0].resets;
+    m[0].chip[0].absent = true;
+    put(0, AHI_SEND, all, sizeof all); run(200000);
+    CHECK(m[0].chip[0].resets > before && !m[0].app.running && ask(0, AHI_INFO, NULL, 0));
+    m[0].chip[0].absent = false;                    /* found again without anybody touching it */
+    m[0].n_out = 0; run(40000);
+    const ahi_parser_t *p = get(0, AHI_READY);
+    CHECK(m[0].app.running && p && p->buf[0] == 0);
+    run(20000); m[1].n_out = 0; put(0, AHI_SEND, all, sizeof all); run(3000); CHECK(get(1, AHI_MESSAGE));
+
+    v2_nodes = 1; pair();                           /* an SX1262 whose BUSY never falls */
+    static board_t w; w = board; w.bus.busy = w_busy; w.bus.reset = w_reset;
+    m[0].app.b = &w; m[0].app.radio[0].bus = &w.bus;
+    wedged = true; put(0, AHI_SEND, all, sizeof all); run(120000);
+    CHECK(!wedged && m[0].app.running);
+    m[1].n_out = 0; put(0, AHI_SEND, all, sizeof all); run(3000); CHECK(get(1, AHI_MESSAGE));
+    v2_nodes = 0;
+
+    pair();                                         /* a healthy one is left alone */
+    before = m[0].chip[0].resets; run(3600000); CHECK(m[0].chip[0].resets == before);
+}
+
 static void test_reboot_counter(void)
 {
     pair();
@@ -637,7 +678,7 @@ static void test_host_fuzz(void)
 int main(void)
 {
 #define T(f) do { printf("%s\n", #f); fflush(stdout); f(); } while (0)
-    T(test_provisioning); T(test_message); T(test_monitor_and_slow_host); T(test_stuck_radio); T(test_reboot_counter);
+    T(test_provisioning); T(test_message); T(test_monitor_and_slow_host); T(test_stuck_radio); T(test_radio_comes_back); T(test_reboot_counter);
     T(test_key_by_radio); T(test_old_config); T(test_fsk); T(test_sx1262); T(test_two_radios); T(test_two_profiles); T(test_no_radio); T(test_store_power_loss); T(test_host_fuzz);
     printf("all firmware-core tests passed\n");
     return 0;

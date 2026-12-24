@@ -64,10 +64,12 @@ typedef struct {
     uint8_t  mac[6];
     uint32_t rng, next_poll, led_off[3], blink;
     int      link, in_link;
-    int8_t   tx_radio;
+    int8_t   tx_radio;                                         /* the one that the node waits for, -1 = none */
     bool     running, monitor;
     uint32_t in_at;                                            /* when the last byte of the host arrived */
-    uint32_t counter_floor, tx_deadline;
+    uint32_t counter_floor;
+    struct { uint32_t due, since, last; bool sending, trouble; } care[2];    /* of each radio: time limit of its transmission, and since when it refuses to work */
+    uint32_t retry_at;                                         /* no radio: when to look for it again */
     struct { uint8_t len, from[6], buf[48]; } admin;           /* orders */
     uint8_t  admin_net;                                        /* received, waiting for app_poll() */
     struct { bool on; uint8_t mac[6], key[16]; uint64_t serial; } order;    /* sent, waiting for the answer */
