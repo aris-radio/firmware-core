@@ -2,10 +2,14 @@ name: CI
 on: [push, pull_request]
 jobs:
   host:
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name != github.repository    # not twice
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
         with: { path: firmware-core }
       - uses: actions/checkout@v4
         with: { repository: aris-radio/lib-protoarisr-c, path: lib-protoarisr-c }
+      - name: The branch with the same name, in the neighbours that have it
+        env: { BRANCH: '${{ github.head_ref || github.ref_name }}' }
+        run: for r in lib-protoarisr-c; do if git -C $r fetch -q --depth 1 origin "refs/heads/$BRANCH"; then git -C $r checkout -q FETCH_HEAD; fi; git -C $r log -1 --format="$r %h %s"; done
       - run: make -C firmware-core test

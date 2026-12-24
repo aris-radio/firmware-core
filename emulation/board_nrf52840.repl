@@ -1,0 +1,49 @@
+// The RAK4631: only what the firmware uses. The platform of Renode for this chip downloads a file each time.
+nvic: IRQControllers.NVIC @ sysbus 0xE000E000
+    -> cpu@0
+
+cpu: CPU.CortexM @ sysbus
+    cpuType: "cortex-m4"
+    nvic: nvic
+
+flash: Memory.MappedMemory @ sysbus 0x0
+    size: 0x100000
+
+ram: Memory.MappedMemory @ sysbus 0x20000000
+    size: 0x40000
+
+ficr: Memory.ArrayMemory @ sysbus 0x10000000
+    size: 0x1000
+
+clock: Miscellaneous.NRF_CLOCK @ sysbus 0x40000000
+    -> nvic@0
+
+usart1: UART.NRF52840_UART @ sysbus 0x40002000
+    -> nvic@2
+
+wdt: Timers.NRF52840_Watchdog @ sysbus 0x40010000
+    -> nvic@16
+
+nvmc: Python.PythonPeripheral @ sysbus 0x4001E000
+    size: 0x1000
+    initable: true
+    filename: "nrf52840_nvmc.py"
+
+spi1: SPI.NRF52840_SPI @ sysbus 0x40023000
+    -> nvic@35
+
+gpio0: GPIOPort.NRF52840_GPIO @ sysbus 0x50000500
+
+gpio1: GPIOPort.NRF52840_GPIO @ sysbus 0x50000800
+    10 -> radio@0
+    6 -> radio@1
+
+// The firmware does not use it, but the model of the ports needs it
+gpiote: GPIOPort.NRF52840_GPIOTasksEvents @ sysbus 0x40006000
+    port0: gpio0
+    port1: gpio1
+    -> nvic@6
+
+radio: SPI.SX1262 @ spi1
+    DIO1 -> gpio1@15
+    BUSY -> gpio1@14

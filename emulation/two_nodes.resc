@@ -9,6 +9,7 @@ $uid?=0x1FFF7A10
 $port_a?=3401
 $port_b?=3402
 $clock?=96000000
+$vectors?=0x08000000
 
 # On the chip address 0 is an alias of the flash after a reset; here the vector table is given.
 macro board
@@ -20,7 +21,7 @@ macro board
 
 mach create "a"
 machine LoadPlatformDescription $board_file
-macro reset "sysbus.cpu VectorTableOffset 0x08000000"
+macro reset "sysbus.cpu VectorTableOffset $vectors"
 runMacro $board
 sysbus WriteDoubleWord $uid 0x11111111
 emulation CreateServerSocketTerminal $port_a "ta" false
@@ -28,7 +29,7 @@ connector Connect sysbus.usart1 ta
 
 mach create "b"
 machine LoadPlatformDescription $board_file_b
-macro reset "sysbus.cpu VectorTableOffset 0x08000000"
+macro reset "sysbus.cpu VectorTableOffset $vectors"
 runMacro $board
 sysbus WriteDoubleWord $uid 0x22222222
 emulation CreateServerSocketTerminal $port_b "tb" false

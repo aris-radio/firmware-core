@@ -25,7 +25,7 @@ typedef struct {
     radio_bus_t  bus;
     store_flash_t flash;
     uint8_t  n_radios;                                         /* sockets that may hold a radio */
-    uint8_t  board_id;                                         /* 1 = STM32F103 prototype, 4 = STM32F411 module */
+    uint8_t  board_id;                                         /* 1 = STM32F103 prototype, 4 = STM32F411 module, 5 = nRF52840 (RAK4631) */
     uint32_t (*millis)(void *ctx);
     bool     (*dio0)(void *ctx, int radio);                    /* level of the interrupt pin: DIO0 of an SX127x, DIO1 of an SX126x */
     size_t   (*link_space)(void *ctx, int link);               /* free bytes in the transmit ring */

@@ -3,7 +3,7 @@
 # firmware-core
 
 Everything in an ARISR module that does not depend on the microcontroller. `firmware-stm32f1xx` and
-`firmware-stm32f4xx` add the vendor files and build the image.
+`firmware-stm32f4xx` add the vendor files and build the image. The port of the nRF52840 needs none.
 
 | File | Purpose |
 |---|---|
@@ -14,6 +14,7 @@ Everything in an ARISR module that does not depend on the microcontroller. `firm
 | `source/arisr_host.c` | Framing of the host interface, the same over USB serial and SPI |
 | `source/arisr_store.c` | Configuration and frame counter in two flash pages; survives a power cut at any byte |
 | `port/stm32/` | Board support and build rules shared by STM32F103 and STM32F411 |
+| `port/nrf52/` | The RAK4631: nRF52840 with an SX1262. Start-up, memory map behind its bootloader, build rules and UF2 |
 | `emulation/` | Two boards with the **real binary** in [Renode](https://renode.io), joined by models of the SX1276 and SX1262 |
 
 The protocol itself is in [`lib-protoarisr-c`](https://github.com/aris-radio/lib-protoarisr-c); clone it next to this repository.
@@ -24,20 +25,21 @@ The protocol itself is in [`lib-protoarisr-c`](https://github.com/aris-radio/lib
 make test                                             # models of the SX1276 and SX1262, ASan + UBSan
 emulation/run.sh f411 ../firmware-stm32f4xx/bin/*.elf # end to end, needs Renode and lib-arisr-c
 emulation/run.sh f411 ../firmware-stm32f4xx/bin/*.elf sx1262    # an SX1276 on one board and an SX1262 on the other
+emulation/run.sh nrf52840 firmware.elf                # two RAK4631
 ```
 
 What they cover: provisioning, reliable delivery with a corrupted chunk, fragmentation, LoRa and FSK, both chips and one with the other, reboot without reusing a
 counter, a hung radio, a host that stops reading, two radios, loss of power after every byte written to flash, and
 300 000 steps of random host input.
 
-Once in some hundreds of restarts an emulated board stops for ever in `b_link_write`, at the write to `USART1->CR1`: seen in Renode 1.16.1, where a store to a register never returns. If a run says
+Once in some hundreds of restarts an emulated board stops for ever in `b_link_send`, at the write to `USART1->CR1`: seen in Renode 1.16.1, where a store to a register never returns. If a run says
 `FAIL configuration survives the restart`, look at the PC in the monitor of Renode before you suspect the firmware, and then repeat it.
 
 The emulator does not model the SPI slave mode, the power consumption or the real waves. [State of each part](https://aris-radio.github.io/documentation/status.html).
 
 ## Pins
 
-Both boards use the same map.
+Both STM32 boards use the same map. That of the RAK4631 is at the beginning of [its port](port/nrf52/port_nrf52840.c).
 
 | Pin | Function | Pin | Function |
 |---|---|---|---|
