@@ -43,6 +43,7 @@ static const pin_t DIO0[2] = { { GPIOB, GPIO_PIN_0 }, { GPIOB, GPIO_PIN_1 } };
 
 typedef struct {
     volatile uint16_t rx_in, rx_out, tx_in, tx_out;
+    uint16_t tx_new;                                           /* written, but its frame is not complete */
     volatile uint32_t rx_lost;
     uint8_t rx[RX_RING], tx[TX_RING];
 } ring_t;
@@ -170,17 +171,25 @@ static size_t b_space(void *c, int l)
 {
     (void)c;
     ring_t *r = &ring[l];
-    return (size_t)((r->tx_out + TX_RING - r->tx_in - 1) % TX_RING);
+    return (size_t)((r->tx_out + TX_RING - r->tx_new - 1) % TX_RING);
 }
 
 static void b_link_write(void *c, int l, const uint8_t *d, size_t n)
 {
     (void)c;
     ring_t *r = &ring[l];
-    uint16_t in = r->tx_in;
+    uint16_t in = r->tx_new;
     while (n--) { r->tx[in] = *d++; in = (uint16_t)((in + 1) % TX_RING); }
+    r->tx_new = in;
+}
+
+/* Whole frames only: a host that clocks the SPI faster than we write would find filler in the middle */
+static void b_link_send(void *c, int l)
+{
+    (void)c;
+    ring_t *r = &ring[l];
     __disable_irq();
-    r->tx_in = in;
+    r->tx_in = r->tx_new;
     if (l == LINK_UART) USART1->CR1 |= USART_CR1_TXEIE;
     else HAL_GPIO_WritePin(HOST_IRQ, GPIO_PIN_SET);
     __enable_irq();
@@ -199,7 +208,7 @@ static void b_uid(void *c, uint8_t uid[12]) { (void)c; memcpy(uid, (const void *
 static const board_t board = {
     .bus = { b_select, b_xfer, b_reset, b_delay, b_busy }, .flash = { STORE_PAGE, b_read, b_erase, b_write },
     .n_radios = 2, .board_id = BOARD_ID, .millis = b_millis, .dio0 = b_dio0, .link_space = b_space,
-    .link_write = b_link_write, .led = b_led, .reboot = b_reboot, .uid = b_uid
+    .link_write = b_link_write, .link_send = b_link_send, .led = b_led, .reboot = b_reboot, .uid = b_uid
 };
 
 /* ---- start-up ---- */

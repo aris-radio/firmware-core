@@ -21,7 +21,7 @@ typedef struct {
     chip_t chip[2];
     uint8_t flash[2][PAGE];
     int flash_budget;                       /* bytes until power is lost, -1 = never */
-    uint8_t out[RING]; size_t n_out, room;
+    uint8_t out[RING]; size_t n_out, room, ring;      /* ring: size of the real one, 0 = it does not matter */
     app_t app;
     bool rebooted;
     int last_link;
@@ -273,14 +273,14 @@ static bool f_write(void *x, int p, uint32_t o, const void *s, uint32_t n)
     return true;
 }
 static uint32_t s_millis(void *x) { (void)x; return now; }
-static size_t s_space(void *x, int l) { (void)l; mcu_t *u = x; return u->room < RING - u->n_out ? u->room : RING - u->n_out; }
+static size_t s_space(void *x, int l) { (void)l; mcu_t *u = x; if (u->ring) return u->ring - u->n_out; return u->room < RING - u->n_out ? u->room : RING - u->n_out; }
 static void s_write(void *x, int l, const uint8_t *d, size_t n) { mcu_t *u = x; CHECK(n <= RING - u->n_out); if (l == LINK_UART) { memcpy(u->out + u->n_out, d, n); u->n_out += n; } u->last_link = l; }
 static void s_led(void *x, int l, bool on) { (void)x; (void)l; (void)on; }
 static void s_reboot(void *x) { ((mcu_t *)x)->rebooted = true; }
 static void s_uid(void *x, uint8_t u[12]) { memset(u, 0x30 + (int)((mcu_t *)x - m), 12); }
 
 static const board_t board = { { s_select, s_xfer, s_reset, s_delay, s_busy }, { PAGE, f_read, f_erase, f_write }, 2, 1,
-                               s_millis, s_dio0, s_space, s_write, s_led, s_reboot, s_uid };
+                               s_millis, s_dio0, s_space, s_write, NULL, s_led, s_reboot, s_uid };
 
 static void power_on(int i) { m[i].n_out = 0; m[i].rebooted = false; m[i].room = RING; memset(&m[i].host, 0, sizeof m[i].host); app_init(&m[i].app, &board, &m[i]); }
 static int v2_nodes, v2_tcxo;                                                   /* which nodes have an SX1262, and which of those a TCXO */
@@ -659,6 +659,73 @@ static void test_store_power_loss(void)     /* cut the power after every possibl
     }
 }
 
+static void test_store_damage(void)         /* a record goes bad: what is behind it counts, and no counter is used twice */
+{
+    pair();
+    app_t *a = &m[0].app;
+    for (uint32_t c = 200000; c < 230000; c += 1024) CHECK(a->node.ops->reserve_counters(a, c));
+    uint32_t last = 0;
+    CHECK(store_get(&a->store, 2, &last, 4) == 4 && last > 200000);
+    static uint8_t copy[2][PAGE];
+    memcpy(copy, m[0].flash, sizeof copy);
+    int page = a->store.page;
+    const uint32_t end = a->store.end;
+    CHECK(end > 200);
+    for (uint32_t at = 0; at < end; at += 4) {                         /* one bad word, anywhere in the page */
+        memcpy(m[0].flash, copy, sizeof copy);
+        m[0].flash[page][at] ^= 0x10;
+        store_t s;
+        uint32_t v = 0;
+        store_open(&s, &board.flash, &m[0]);
+        if (s.page >= 0 && store_get(&s, 2, &v, 4) == 4) CHECK(s.lost && v + s.lost * ARISR_COUNTER_BLOCK >= last);
+        power_on(0);
+        if (!a->running) continue;                                              /* without configuration it says nothing */
+        CHECK(a->node.counter >= last && !a->store.lost);
+        uint32_t once = a->node.counter;
+        power_on(0);
+        CHECK(a->node.counter == once);                                         /* repaired: it does not jump every time */
+    }
+}
+
+static void test_save_keeps_the_counter(void)   /* a node that goes on talking until it restarts must not undo what SAVE wrote */
+{
+    pair();
+    const uint8_t c[] = { CFG_COUNTER, 4, 0x01, 0, 0, 0, CFG_HELLO_S, 2, 0, 77 };
+    put(0, AHI_SET_CONFIG, c, sizeof c);
+    put(0, AHI_SAVE, NULL, 0);
+    app_t *a = &m[0].app;
+    CHECK(a->node.ops->reserve_counters(a, a->node.counter + 1024));
+    a->key_changed = 1;                                                         /* and the network changes its key in that moment */
+    app_poll(a);
+    run(300);
+    CHECK(a->node.counter >= 0x01000000 && a->cfg.hello_s == 77);
+}
+
+static void test_monitor_leaves_room(void)  /* the longest message, at 115200 bit/s, with the monitor on */
+{
+    static uint8_t s[9 + ARISR_MAX_MSG];
+    static ahi_parser_t host;
+    const uint16_t len = 2000;                                                  /* its last chunk is a long one */
+    pair();
+    const uint8_t on = 1;
+    put(1, AHI_MONITOR, &on, 1);
+    memset(&host, 0, sizeof host);
+    s[0] = 1; s[2] = 1;
+    memcpy(s + 3, m[1].app.mac, 6);
+    m[1].n_out = 0;
+    m[1].ring = AHI_FRAME(AHI_MAX) + 63;
+    put(0, AHI_SEND, s, 9 + len);
+    int whole = 0, chunks = 0;
+    for (int t = 0; t < 200000 && !whole; t++) {                         /* it waits for its duty cycle */
+        run(1);
+        size_t k = m[1].n_out < 11 ? m[1].n_out : 11;
+        for (size_t i = 0; i < k; i++) if (ahi_feed(&host, m[1].out[i])) { whole += host.type == AHI_MESSAGE && host.len == 19 + len; chunks += host.type == AHI_CHUNK; }
+        memmove(m[1].out, m[1].out + k, m[1].n_out - k);
+        m[1].n_out -= k;
+    }
+    CHECK(whole == 1 && chunks > 5);
+}
+
 static void test_host_fuzz(void)
 {
     pair();
@@ -679,7 +746,7 @@ int main(void)
 {
 #define T(f) do { printf("%s\n", #f); fflush(stdout); f(); } while (0)
     T(test_provisioning); T(test_message); T(test_monitor_and_slow_host); T(test_stuck_radio); T(test_radio_comes_back); T(test_reboot_counter);
-    T(test_key_by_radio); T(test_old_config); T(test_fsk); T(test_sx1262); T(test_two_radios); T(test_two_profiles); T(test_no_radio); T(test_store_power_loss); T(test_host_fuzz);
+    T(test_key_by_radio); T(test_old_config); T(test_fsk); T(test_sx1262); T(test_two_radios); T(test_two_profiles); T(test_no_radio); T(test_store_power_loss); T(test_store_damage); T(test_save_keeps_the_counter); T(test_monitor_leaves_room); T(test_host_fuzz);
     printf("all firmware-core tests passed\n");
     return 0;
 }

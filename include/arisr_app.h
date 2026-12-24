@@ -30,6 +30,7 @@ typedef struct {
     bool     (*dio0)(void *ctx, int radio);                    /* level of the interrupt pin: DIO0 of an SX127x, DIO1 of an SX126x */
     size_t   (*link_space)(void *ctx, int link);               /* free bytes in the transmit ring */
     void     (*link_write)(void *ctx, int link, const uint8_t *d, size_t n);
+    void     (*link_send)(void *ctx, int link);                /* optional: what was written is a whole frame, and can go */
     void     (*led)(void *ctx, int led, bool on);
     void     (*reboot)(void *ctx);
     void     (*uid)(void *ctx, uint8_t uid[12]);

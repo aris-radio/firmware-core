@@ -37,7 +37,9 @@ static out_t begin(app_t *a, uint8_t type, size_t len)
 static void end(out_t *o)
 {
     const uint8_t c[2] = { (uint8_t)(o->crc >> 8), (uint8_t)o->crc };
-    if (o->ok) o->a->b->link_write(o->a->ctx, o->a->link, c, 2);
+    if (!o->ok) return;
+    o->a->b->link_write(o->a->ctx, o->a->link, c, 2);
+    if (o->a->b->link_send) o->a->b->link_send(o->a->ctx, o->a->link);
 }
 
 static void report(app_t *a, uint8_t type, const void *d, size_t n) { out_t o = begin(a, type, n); raw(&o, d, n); end(&o); }
@@ -107,7 +109,13 @@ static uint32_t on_random(void *ctx)               /* only for back-off jitter, 
     return a->rng;
 }
 
-static bool on_reserve(void *ctx, uint32_t limit) { app_t *a = ctx; return store_put(&a->store, TAG_COUNTER, &limit, sizeof limit); }
+static bool on_reserve(void *ctx, uint32_t limit)   /* never backwards: SAVE may have stored a higher one just before the restart */
+{
+    app_t *a = ctx;
+    uint32_t have;
+    if (store_get(&a->store, TAG_COUNTER, &have, sizeof have) == sizeof have && have >= limit) return true;
+    return store_put(&a->store, TAG_COUNTER, &limit, sizeof limit);
+}
 
 static void on_message(void *ctx, const arisr_msg_t *m)
 {
@@ -318,6 +326,10 @@ void app_init(app_t *a, const board_t *b, void *ctx)
     }
     uint32_t c = 0;
     store_get(&a->store, TAG_COUNTER, &c, sizeof c);
+    if (a->store.lost && c) {                                  /* the newest one may be among what was damaged: a counter is never used twice */
+        c += a->store.lost * ARISR_COUNTER_BLOCK;
+        store_put(&a->store, TAG_COUNTER, &c, sizeof c);
+    }
     memcpy(&a->rng, digest + 8, 4);
     a->rng ^= c * 2654435761u;
     if (!a->rng) a->rng = 1;
@@ -338,7 +350,8 @@ static ARISR_ERR next_key(app_t *a, uint8_t net, const uint8_t key[16])
     return e;
 }
 
-static bool save_running(app_t *a) { return store_put(&a->store, TAG_CONFIG, &a->cfg, sizeof a->cfg); }
+/* After SAVE and before the restart, what counts is what the host has just saved */
+static bool save_running(app_t *a) { return store_put(&a->store, TAG_CONFIG, a->reboot_at ? &a->edit : &a->cfg, sizeof a->cfg); }
 
 /* Order: 1 net_id(4) key(16). Answer: 0x81 ARISR_ERR */
 static void admin_poll(app_t *a)
@@ -558,6 +571,15 @@ void app_button(app_t *a)                          /* field test without a host:
     a->next_poll = a->b->millis(a->ctx);
 }
 
+/* The message goes to the host before the chunk that brought it: if there is no room for both, the monitor loses */
+static void received(app_t *a, int r, uint32_t now)
+{
+    uint8_t seen[ARISR_MTU];
+    if (a->monitor) memcpy(seen, a->pkt.data, a->pkt.len);     /* it is decrypted in place */
+    arisr_node_rx(&a->node, a->pkt.data, a->pkt.len, a->pkt.rssi, a->pkt.snr, now);
+    chunk_report(a, 0, r, a->pkt.rssi, a->pkt.snr, seen, a->pkt.len);
+}
+
 bool app_poll(app_t *a)
 {
     uint32_t now = a->b->millis(a->ctx);
@@ -594,8 +616,7 @@ bool app_poll(app_t *a)
         case RADIO_RX_DONE:
             a->care[r].trouble = false;
             flash_led(a, LED_RX, 60);
-            chunk_report(a, 0, r, a->pkt.rssi, a->pkt.snr, a->pkt.data, a->pkt.len);
-            arisr_node_rx(&a->node, a->pkt.data, a->pkt.len, a->pkt.rssi, a->pkt.snr, now);
+            received(a, r, now);
             break;
         default: break;
         }

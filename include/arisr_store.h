@@ -27,7 +27,8 @@ typedef struct {
     int page;                       /* active page, -1 = none */
     uint32_t gen, end;
     uint32_t at[STORE_TAGS];        /* offset of the newest record of each tag, 0 = none */
-    bool dirty;                     /* damaged tail: compact before appending */
+    bool dirty;                     /* damaged: compact before appending */
+    uint32_t lost;                  /* records that may have been lost by the damage, at most. The next store_put() repairs it */
 } store_t;
 
 void store_open(store_t *s, const store_flash_t *f, void *ctx);

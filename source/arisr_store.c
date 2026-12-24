@@ -51,13 +51,20 @@ void store_open(store_t *s, const store_flash_t *f, void *ctx)
     s->page = v0 && v1 ? ((int32_t)(g1 - g0) > 0) : v1 ? 1 : v0 ? 0 : -1;
     if (s->page < 0) return;
     s->gen = s->page ? g1 : g0;
-    for (s->end = HEAD; (len = record(s, s->end, &tag, d)) >= 0; s->end += 4 + PADDED((uint32_t)len)) s->at[tag] = s->end;
-    s->dirty = len == -2;
-    for (uint32_t i = s->end; !s->dirty && i + 4 <= f->page_size; i += 4) {    /* interrupted write further on? */
-        uint32_t w;
-        f->read(ctx, s->page, i, &w, 4);
-        s->dirty = w != 0xFFFFFFFFu;
+    s->end = HEAD;
+    uint32_t bad = 0;                                          /* words */
+    for (uint32_t i = HEAD; i + 4 <= f->page_size; ) {         /* what is behind a damaged record is newer, and must not be lost with it */
+        len = record(s, i, &tag, d);
+        if (len < 0) { bad += len == -2; i += 4; continue; }
+        s->at[tag] = i;
+        i += 4 + PADDED((uint32_t)len);
+        s->end = i;
     }
+    uint32_t h[3];                                             /* the other page may have been the newest one */
+    f->read(ctx, !s->page, 0, h, HEAD);
+    if (!(s->page ? v0 : v1) && (h[0] & h[1] & h[2]) != 0xFFFFFFFFu) bad += f->page_size / 4;
+    s->lost = (bad + 1) / 2;                                   /* the shortest record has two words */
+    s->dirty = bad != 0;
 }
 
 int store_get(const store_t *s, uint8_t tag, void *dst, uint32_t max)
@@ -110,7 +117,7 @@ bool store_put(store_t *s, uint8_t tag, const void *src, uint32_t len)
         end += 4 + PADDED((uint32_t)l);
     }
     if (!s->f->write(s->ctx, to, 0, h, HEAD)) return false;
-    s->page = to; s->gen++; s->end = end; s->dirty = false;
+    s->page = to; s->gen++; s->end = end; s->dirty = false; s->lost = 0;
     memcpy(s->at, at, sizeof at);
     return store_get(s, tag, check, sizeof check) == (int)len && !memcmp(check, src, len);
 }
