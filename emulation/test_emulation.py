@@ -36,8 +36,19 @@ def until(what, check, seconds=60):
     sys.exit("FAIL " + what)
 
 
+def explain(kind, error, trace):
+    """Seen once and never again: an order without an answer. This says if it was the board or only the line."""
+    sys.__excepthook__(kind, error, trace)
+    for name, m in (("a", a), ("b", b)):
+        try:
+            print("afterwards", name, "answers:", m.info().state, m.stats(), flush=True)
+        except Exception as e:
+            print("afterwards", name, "does not:", e, "| half a frame:", vars(m.parser), flush=True)
+
+
 PORT = int(sys.argv[1]) if len(sys.argv) > 1 else 3401
 a, b = connect(PORT), connect(PORT + 1)
+sys.excepthook = explain
 until("both boards answer", lambda: a.info() and b.info())
 if a.info().state != "running":
     assert a.info().state == "unprovisioned"
