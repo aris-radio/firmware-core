@@ -8,8 +8,8 @@ set -e
 HERE=$(cd "$(dirname "$0")" && pwd); ELF=$(cd "$(dirname "$2")" && pwd)/$(basename "$2")
 case "$1" in
     f411) SET="" ; PORT=3401;;
-    f103) SET="\$uid=0x1FFFF7E8; \$clock=72000000; \$port_a=3411; \$port_b=3412;"; PORT=3411;;
-    nrf52840) SET="\$uid=0x10000060; \$clock=64000000; \$vectors=0x26000; \$port_a=3421; \$port_b=3422;"; PORT=3421;;
+    f103) SET="\$uid=0x1FFFF7E8; \$port_a=3411; \$port_b=3412;"; PORT=3411;;
+    nrf52840) SET="\$uid=0x10000060; \$vectors=0x26000; \$port_a=3421; \$port_b=3422;"; PORT=3421;;
     *) sed -n 2,7p "$0"; exit 2;;
 esac
 LOG=$(mktemp); REPL=$(mktemp -d)/board.repl

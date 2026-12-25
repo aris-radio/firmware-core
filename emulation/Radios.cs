@@ -18,11 +18,24 @@ namespace Antmicro.Renode.Peripherals.SPI
         int LoraSync { get; }
         int Sf { get; }
         uint FskSync { get; }
+        bool OnAir { get; }
+    }
+
+    public static class ArisAir                                 // what the detection of activity (CAD) hears: another radio in the middle of a chunk
+    {
+        public static void Add(IArisRadio radio) { lock(all) { all.Add(radio); } }
+
+        public static bool Busy(IArisRadio me)
+        {
+            lock(all) { return all.Exists(o => o != me && o.OnAir && !o.Fsk && o.Sf == me.Sf && ((IRadio)o).Channel == ((IRadio)me).Channel); }
+        }
+
+        private static readonly System.Collections.Generic.List<IArisRadio> all = new System.Collections.Generic.List<IArisRadio>();
     }
 
     public class SX1276 : ISPIPeripheral, IGPIOReceiver, IRadio, IArisRadio
     {
-        public SX1276(IMachine machine) { this.machine = machine; DIO0 = new GPIO(); Reset(); }
+        public SX1276(IMachine machine) { this.machine = machine; DIO0 = new GPIO(); Reset(); ArisAir.Add(this); }
 
         public void Reset()
         {
@@ -81,6 +94,7 @@ namespace Antmicro.Renode.Peripherals.SPI
         public int Sf { get { return reg[0x1E] >> 4; } }
         public uint FskSync { get { return (uint)(fsk[0x28] << 24 | fsk[0x29] << 16 | fsk[0x2A] << 8 | fsk[0x2B]); } }
         public bool Fsk { get { return (reg[1] & 0x80) == 0; } }
+        public bool OnAir { get { return (reg[1] & 7) == 3; } }
         private static bool Paged(int a) { return a != 1 && !(a >= 6 && a <= 0x0C) && a != 0x40 && a != 0x42 && a != 0x4D; }
 
         // The chunk enters the FIFO at 50 kbit/s: the firmware has to empty it on the way
@@ -164,7 +178,7 @@ namespace Antmicro.Renode.Peripherals.SPI
                 FrameSent?.Invoke(this, frame);
                 Flag(0x08);
             });
-            if((v & 7) == 7) After(2000, mine, () => { reg[1] = (byte)((reg[1] & 0xF8) | 1); Flag(0x04); });
+            if((v & 7) == 7) After(2000, mine, () => { reg[1] = (byte)((reg[1] & 0xF8) | 1); Flag((byte)(ArisAir.Busy(this) ? 0x05 : 0x04)); });
         }
 
         private void After(ulong us, int mine, Action what)
@@ -191,7 +205,7 @@ namespace Antmicro.Renode.Peripherals.SPI
 
     public class SX1262 : ISPIPeripheral, IGPIOReceiver, IRadio, IArisRadio
     {
-        public SX1262(IMachine machine) { this.machine = machine; DIO1 = new GPIO(); BUSY = new GPIO(); Reset(); }
+        public SX1262(IMachine machine) { this.machine = machine; DIO1 = new GPIO(); BUSY = new GPIO(); Reset(); ArisAir.Add(this); }
 
         public void Reset()
         {
@@ -252,6 +266,7 @@ namespace Antmicro.Renode.Peripherals.SPI
         public int Sent { get; private set; }
         public int Received { get; private set; }
         public bool Fsk { get { return type == 0; } }
+        public bool OnAir { get { return mode == 6; } }
         public int LoraSync { get { return (reg[0x740] & 0xF0) | reg[0x741] >> 4; } }
         public int Sf { get { return mod[0]; } }
         public uint FskSync { get { return (uint)(reg[0x6C0] << 24 | reg[0x6C1] << 16 | reg[0x6C2] << 8 | reg[0x6C3]); } }
@@ -280,7 +295,7 @@ namespace Antmicro.Renode.Peripherals.SPI
                 if(Fsk) frame[0] = (byte)size;
                 After(Fsk ? (ulong)(12 + size) * 160 : AirtimeUs(size), ++epoch, () => { mode = 3; Sent++; FrameSent?.Invoke(this, frame); Flag(0x01); });
                 break;
-            case 0xC5: mode = 7; After(5000, ++epoch, () => { mode = 3; Flag(0x80); }); break;
+            case 0xC5: mode = 7; After(5000, ++epoch, () => { mode = 3; Flag(ArisAir.Busy(this) ? 0x180 : 0x80); }); break;
             }
         }
 

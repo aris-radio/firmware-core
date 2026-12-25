@@ -1,5 +1,8 @@
 using "platforms/cpus/stm32f4.repl"
 
+nvic:
+    systickFrequency: 96000000    // here and not in the script: it must be the same after a restart
+
 radio: SPI.SX1276 @ spi1
     DIO0 -> gpioPortB@0
 

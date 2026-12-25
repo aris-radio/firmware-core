@@ -8,13 +8,11 @@ $board_file_b?=$ORIGIN/board_f411.repl
 $uid?=0x1FFF7A10
 $port_a?=3401
 $port_b?=3402
-$clock?=96000000
 $vectors?=0x08000000
 
 # On the chip address 0 is an alias of the flash after a reset; here the vector table is given.
 macro board
 """
-    sysbus.nvic Frequency $clock
     sysbus LoadELF $elf
     connector Connect sysbus.spi1.radio air
 """

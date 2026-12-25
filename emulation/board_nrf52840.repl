@@ -1,5 +1,6 @@
 // The RAK4631: only what the firmware uses. The platform of Renode for this chip downloads a file each time.
 nvic: IRQControllers.NVIC @ sysbus 0xE000E000
+    systickFrequency: 64000000    // here and not in the script: it must be the same after a restart
     -> cpu@0
 
 cpu: CPU.CortexM @ sysbus
