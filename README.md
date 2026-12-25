@@ -3,7 +3,7 @@
 # firmware-core
 
 Everything in an ARISR module that does not depend on the microcontroller. `firmware-stm32f1xx` and
-`firmware-stm32f4xx` add the vendor files and build the image. The port of the nRF52840 needs none.
+`firmware-stm32f4xx` add the vendor files and build the image. The port of the nRF52840 needs none, and that of the ESP32-S3 uses ESP-IDF.
 
 | File | Purpose |
 |---|---|
@@ -15,7 +15,8 @@ Everything in an ARISR module that does not depend on the microcontroller. `firm
 | `source/arisr_store.c` | Configuration and frame counter in two flash pages; survives a power cut at any byte |
 | `port/stm32/` | Board support and build rules shared by STM32F103 and STM32F411 |
 | `port/nrf52/` | The RAK4631: nRF52840 with an SX1262. Start-up, memory map behind its bootloader, build rules and UF2 |
-| `emulation/` | Two boards with the **real binary** in [Renode](https://renode.io), joined by models of the SX1276 and SX1262 |
+| `port/esp32s3/` | The Heltec WiFi LoRa 32 V3: ESP32-S3 with an SX1262, on ESP-IDF 5 |
+| `emulation/` | Two boards with the **real binary** in [Renode](https://renode.io), joined by models of the SX1276 and SX1262. The ESP32-S3, in the QEMU of Espressif |
 
 The protocol itself is in [`lib-protoarisr-c`](https://github.com/aris-radio/lib-protoarisr-c); clone it next to this repository.
 
@@ -26,6 +27,7 @@ make test                                             # models of the SX1276 and
 emulation/run.sh f411 ../firmware-stm32f4xx/bin/*.elf # end to end, needs Renode and lib-arisr-c
 emulation/run.sh f411 ../firmware-stm32f4xx/bin/*.elf sx1262    # an SX1276 on one board and an SX1262 on the other
 emulation/run.sh nrf52840 firmware.elf                # two RAK4631
+emulation/run.sh esp32s3 build-emulated               # two Heltec V3; needs qemu-system-xtensa instead of Renode
 ```
 
 What they cover: provisioning, reliable delivery with a corrupted chunk, fragmentation, LoRa and FSK, both chips and one with the other, reboot without reusing a
@@ -35,11 +37,14 @@ counter, a hung radio, a host that stops reading, two radios, loss of power afte
 Once in some hundreds of restarts an emulated board stops for ever in `b_link_send`, at the write to `USART1->CR1`: seen in Renode 1.16.1, where a store to a register never returns. If a run says
 `FAIL configuration survives the restart`, look at the PC in the monitor of Renode before you suspect the firmware, and then repeat it.
 
+The QEMU of Espressif has no pins nor SPI for the radio. The firmware for it differs in one file, `wires_emulated.c`, which reaches the model through a serial
+port; `wires_spi.c` is not tested there.
+
 The emulator does not model the SPI slave mode, the power consumption or the real waves. [State of each part](https://aris-radio.github.io/documentation/status.html).
 
 ## Pins
 
-Both STM32 boards use the same map. That of the RAK4631 is at the beginning of [its port](port/nrf52/port_nrf52840.c).
+Both STM32 boards use the same map. That of the RAK4631 is at the beginning of [its port](port/nrf52/port_nrf52840.c), and that of the Heltec V3 in [two](port/esp32s3/port_esp32s3.c) [files](port/esp32s3/wires_spi.c).
 
 | Pin | Function | Pin | Function |
 |---|---|---|---|
