@@ -133,13 +133,13 @@ class Wires:
             self.conn.sendall(out)
 
 
-def main():
-    build, port = sys.argv[1], int(sys.argv[2]) if len(sys.argv) > 2 else 3431
+def start(build, port, count):
+    """Boards, their radios and the wires between them. The radios do not hear each other yet: see `others`"""
     parts = json.load(open(os.path.join(build, "flasher_args.json")))["flash_files"]
     folder = tempfile.mkdtemp()
     qemu = os.environ.get("QEMU", "qemu-system-xtensa")
-    boards, radios, wires = [], [SX1262(), SX1262()], []
-    for i in range(2):
+    boards, radios, wires = [], [SX1262() for _ in range(count)], []
+    for i in range(count):
         flash = bytearray(b"\xff" * (8 << 20))
         for at, name in parts.items():
             d = open(os.path.join(build, name), "rb").read()
@@ -158,7 +158,12 @@ def main():
         conn = s.accept()[0]
         conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         wires.append(Wires(radios[i], conn))
-        radios[i].others = [radios[1 - i]]
+    return boards, radios, wires
+
+
+def main():
+    boards, radios, wires = start(sys.argv[1], int(sys.argv[2]) if len(sys.argv) > 2 else 3431, 2)
+    radios[0].others, radios[1].others = [radios[1]], [radios[0]]
     signal.signal(signal.SIGTERM, lambda *_: sys.exit())
     try:
         while all(b.poll() is None for b in boards):

@@ -37,6 +37,8 @@ counter, a hung radio, a host that stops reading, two radios, loss of power afte
 Once in some hundreds of restarts an emulated board stops for ever in `b_link_send`, at the write to `USART1->CR1`: seen in Renode 1.16.1, where a store to a register never returns. If a run says
 `FAIL configuration survives the restart`, look at the PC in the monitor of Renode before you suspect the firmware, and then repeat it.
 
+`emulation/conformance_esp32s3.py` puts one of them in front of the [conformance examination](https://aris-radio.github.io/documentation/inside/conformance.html).
+
 The QEMU of Espressif has no pins nor SPI for the radio. The firmware for it differs in one file, `wires_emulated.c`, which reaches the model through a serial
 port; `wires_spi.c` is not tested there.
 
